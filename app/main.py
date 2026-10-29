@@ -124,5 +124,5 @@ async def health_check():
     return {
         "project": settings.PROJECT_NAME,
         "slogan": settings.PROJECT_SLOGAN,
-        "status": "100% Online & Ready!",
+        "status": "awake", "service": "ZehnPro"
     }
