@@ -18,6 +18,7 @@ from aiogram.types import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth_routes import _verify_pwd, get_or_create_superadmin_record
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import get_password_hash
@@ -34,12 +35,10 @@ router = bot_router
 bot_instance: Optional[Bot] = None
 dp_instance: Optional[Dispatcher] = None
 
-# Xotirada saqlanadigan Admin Telegram ID'lari
 _runtime_admin_ids: set[int] = set()
 
 
 def is_valid_bot_token(token: Optional[str]) -> bool:
-    """BOT_TOKEN haqiqiy ekanligini tekshiradi."""
     if not token:
         return False
     clean = token.strip()
@@ -52,15 +51,19 @@ def get_webapp_url() -> str:
 
 
 async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
-    """Xabarnoma yuboriladigan SuperAdmin Telegram ID'larini topadi."""
+    """Xabarnoma yuboriladigan SuperAdmin Telegram ID'larini bazadan va xotiradan oladi."""
     ids = set(_runtime_admin_ids)
 
-    # 1. Environment variable'dan tekshirish (ADMIN_TELEGRAM_ID)
     env_admin = getattr(settings, "ADMIN_TELEGRAM_ID", None) or os.getenv("ADMIN_TELEGRAM_ID")
     if env_admin and str(env_admin).strip().isdigit():
         ids.add(int(str(env_admin).strip()))
 
-    # 2. Bazadagi 'demo' markaziga biriktirilgan SuperAdmin ID'ni tekshirish
+    admin_rec = (
+        await db.execute(select(Center).where(Center.plan_type == "superadmin"))
+    ).scalar_one_or_none()
+    if admin_rec and admin_rec.owner_telegram_id:
+        ids.add(int(admin_rec.owner_telegram_id))
+
     demo_center = (
         await db.execute(select(Center).where(Center.login == "demo"))
     ).scalar_one_or_none()
@@ -71,7 +74,6 @@ async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
 
 
 def get_admin_manage_keyboard(center_id: int, tg_id: int) -> InlineKeyboardMarkup:
-    """Adminga kelgan xabar ostida ustozni 1-klikda boshqarish tugmalari."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -99,7 +101,6 @@ def get_admin_manage_keyboard(center_id: int, tg_id: int) -> InlineKeyboardMarku
 
 
 async def notify_superadmins(text: str, db: AsyncSession, reply_markup: Optional[InlineKeyboardMarkup] = None):
-    """Barcha ulangan SuperAdminlarga Telegram orqali tezkor xabarnoma yuboradi."""
     if not bot_instance:
         return
     admin_ids = await get_admin_chat_ids(db)
@@ -115,7 +116,6 @@ async def notify_superadmins(text: str, db: AsyncSession, reply_markup: Optional
 
 
 def get_main_reply_keyboard(ask_phone: bool = False) -> ReplyKeyboardMarkup:
-    """Pastki asosiy menyu."""
     rows = [
         [
             KeyboardButton(
@@ -280,41 +280,36 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
             )
 
 
-# ==================== SUPERADMINNI TELEGRAMDA BOG'LASH (/admin) ====================
-
-
 @bot_router.message(Command("admin"))
 async def cmd_bind_superadmin(message: Message):
-    """SuperAdmin Telegram hisobini botga bog'lash: /admin admin123"""
+    """SuperAdmin Telegram hisobini bazadagi joriy parol orqali bog'lash: /admin <parol>"""
     parts = (message.text or "").split(maxsplit=1)
-    expected_pass = getattr(settings, "ADMIN_PASSWORD", "admin123")
-
-    if len(parts) < 2 or parts[1].strip() != expected_pass:
+    if len(parts) < 2:
         await message.answer(
-            "🔐 <b>SuperAdmin xabarnomalarini yoqish uchun parol bilan yozing:</b>\n"
-            "Masalan: <code>/admin admin123</code>"
+            "🔐 <b>SuperAdmin xabarnomalarini yoqish uchun joriy SuperAdmin paroli bilan yozing:</b>\n"
+            "Masalan: <code>/admin parolingiz</code>"
         )
         return
 
+    input_pwd = parts[1].strip()
     tg_id = message.from_user.id
-    _runtime_admin_ids.add(tg_id)
 
     async with AsyncSessionLocal() as db:
-        demo_center = (
-            await db.execute(select(Center).where(Center.login == "demo"))
-        ).scalar_one_or_none()
-        if demo_center and not demo_center.owner_telegram_id:
-            demo_center.owner_telegram_id = tg_id
-            await db.commit()
+        admin_rec = await get_or_create_superadmin_record(db)
+        if not _verify_pwd(input_pwd, admin_rec.password_hash):
+            await message.answer("❌ <b>SuperAdmin paroli noto'g'ri!</b>")
+            return
+
+        admin_rec.owner_telegram_id = tg_id
+        _runtime_admin_ids.add(tg_id)
+        await db.commit()
 
     await message.answer(
-        f"✅ <b>Tabriklaymiz! Siz SuperAdmin sifatida ro'yxatdan o'tdingiz!</b>\n\n"
-        f"🆔 Sizning Telegram ID: <code>{tg_id}</code>\n"
-        f"🔔 Endi botda har bir yangi ustoz <b>7 kunlik Sinov (Trial)</b> yoqqanda, telefon raqamini qoldirganda yoki obuna so'rovini yuborganda sizga shu yerga tezkor xabar va boshqaruv tugmalari keladi!"
+        f"✅ <b>Tabriklaymiz! Siz SuperAdmin sifatida bazaga bog'landingiz!</b>\n\n"
+        f"👤 Login: <code>{admin_rec.login}</code>\n"
+        f"🆔 Telegram ID: <code>{tg_id}</code>\n"
+        f"🔔 <i>Web-paneldan login yoki parolingizni o'zgartirsangiz ham, bot sizdan uzilib qolmaydi!</i>"
     )
-
-
-# ==================== UNIVERSAL /START ====================
 
 
 @bot_router.message(CommandStart())
@@ -331,7 +326,12 @@ async def cmd_start(message: Message):
 
     async with AsyncSessionLocal() as db:
         center = (
-            await db.execute(select(Center).where(Center.owner_telegram_id == tg_id))
+            await db.execute(
+                select(Center).where(
+                    Center.owner_telegram_id == tg_id,
+                    Center.plan_type != "superadmin",
+                )
+            )
         ).scalar_one_or_none()
         linked_children = (
             await db.execute(select(Student).where(Student.parent_telegram_id == tg_id))
@@ -366,9 +366,6 @@ async def cmd_start(message: Message):
     )
 
 
-# ==================== 1. ZEHNPRO HAQIDA ====================
-
-
 async def _send_about_info(message: Message):
     text = (
         "🚀 <b>ZEHNPRO — ZAMONAVIY TA'LIM DIAGNOSTIKASI</b>\n\n"
@@ -399,13 +396,15 @@ async def cb_about(call: CallbackQuery):
         await _send_about_info(call.message)
 
 
-# ==================== 2. OBUNA HOLATI, TRIAL VA TARIFLAR ====================
-
-
 async def _send_subscription_info(user_id: int, full_name: str, target_msg: Message):
     async with AsyncSessionLocal() as db:
         center = (
-            await db.execute(select(Center).where(Center.owner_telegram_id == user_id))
+            await db.execute(
+                select(Center).where(
+                    Center.owner_telegram_id == user_id,
+                    Center.plan_type != "superadmin",
+                )
+            )
         ).scalar_one_or_none()
 
         stud_count = 0
@@ -526,7 +525,6 @@ async def cb_subscription(call: CallbackQuery):
 
 @bot_router.callback_query(F.data == "activate_free_trial")
 async def cb_activate_trial(call: CallbackQuery):
-    """Yangi ustoz 7 kunlik Trial yoqqanda kabinet ochadi va SuperAdminga darhol xabar yuboradi."""
     user = call.from_user
     user_id = user.id
     full_name = user.full_name
@@ -534,7 +532,12 @@ async def cb_activate_trial(call: CallbackQuery):
 
     async with AsyncSessionLocal() as db:
         existing = (
-            await db.execute(select(Center).where(Center.owner_telegram_id == user_id))
+            await db.execute(
+                select(Center).where(
+                    Center.owner_telegram_id == user_id,
+                    Center.plan_type != "superadmin",
+                )
+            )
         ).scalar_one_or_none()
 
         if existing:
@@ -555,7 +558,6 @@ async def cb_activate_trial(call: CallbackQuery):
         await db.commit()
         await db.refresh(new_center)
 
-        # SUPERADMINGA BILDIRISHNOMA YUBORISH
         admin_alert = (
             f"🔥 <b>YANGI USTOZ SINOV (TRIAL) KABINET OCHDI!</b>\n\n"
             f"👨‍🏫 Ustoz: <b>{full_name}</b>\n"
@@ -563,7 +565,7 @@ async def cb_activate_trial(call: CallbackQuery):
             f"🆔 Telegram ID: <code>{user_id}</code>\n"
             f"🔑 Login: <code>{login_str}</code>\n"
             f"⏳ Obuna: <b>7 kunlik Trial</b>\n\n"
-            f"💡 <i>Ustozga telefon raqamini tasdiqlash so'rovi yuborildi. Quyidagi tugmalar orqali uni to'g'ridan-to'g'ri boshqarishingiz mumkin:</i>"
+            f"💡 <i>Ustozga telefon raqamini tasdiqlash so'rovi yuborildi:</i>"
         )
         await notify_superadmins(
             admin_alert,
@@ -583,7 +585,6 @@ async def cb_activate_trial(call: CallbackQuery):
 
 @bot_router.message(F.contact)
 async def msg_contact_received(message: Message):
-    """Ustoz telefon raqamini yuborganda bazaga saqlaydi va SuperAdminga yuboradi."""
     contact = message.contact
     if not contact:
         return
@@ -595,7 +596,12 @@ async def msg_contact_received(message: Message):
 
     async with AsyncSessionLocal() as db:
         center = (
-            await db.execute(select(Center).where(Center.owner_telegram_id == user.id))
+            await db.execute(
+                select(Center).where(
+                    Center.owner_telegram_id == user.id,
+                    Center.plan_type != "superadmin",
+                )
+            )
         ).scalar_one_or_none()
 
         if center:
@@ -645,13 +651,17 @@ async def msg_contact_received(message: Message):
 
 @bot_router.callback_query(F.data == "request_paid_sub")
 async def cb_request_paid_sub(call: CallbackQuery):
-    """Ustoz obuna sotib olish yoki uzaytirish uchun adminga so'rov yuboradi."""
     user = call.from_user
     username_str = f"@{user.username}" if user.username else "Yo'q"
 
     async with AsyncSessionLocal() as db:
         center = (
-            await db.execute(select(Center).where(Center.owner_telegram_id == user.id))
+            await db.execute(
+                select(Center).where(
+                    Center.owner_telegram_id == user.id,
+                    Center.plan_type != "superadmin",
+                )
+            )
         ).scalar_one_or_none()
 
         phone_str = center.phone if (center and center.phone) else "Kiritilmagan"
@@ -676,12 +686,8 @@ async def cb_request_paid_sub(call: CallbackQuery):
         )
 
 
-# ==================== ADMIN TUGMALARI (TELEGRAMDAN TURIB BOSHQARISH) ====================
-
-
 @bot_router.callback_query(F.data.startswith("adm_sub:"))
 async def cb_admin_quick_sub(call: CallbackQuery):
-    """SuperAdmin Telegramning o'zidan +30 kun PRO yoki MAX yoqib berishi."""
     _, center_id_str, plan_type, days_str = call.data.split(":")
     center_id = int(center_id_str)
     days = int(days_str)
@@ -733,7 +739,6 @@ async def cb_admin_quick_sub(call: CallbackQuery):
 
 @bot_router.callback_query(F.data.startswith("adm_toggle:"))
 async def cb_admin_quick_toggle(call: CallbackQuery):
-    """SuperAdmin Telegramning o'zidan markazni bloklashi yoki yoqishi."""
     center_id = int(call.data.split(":")[1])
     async with AsyncSessionLocal() as db:
         center = (
@@ -748,9 +753,6 @@ async def cb_admin_quick_toggle(call: CallbackQuery):
         await db.commit()
 
     await call.answer(f"{center.name}: {state_txt}", show_alert=True)
-
-
-# ==================== 3. OTA-ONA BO'LIMI ====================
 
 
 async def _send_parent_guide(message: Message):

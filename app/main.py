@@ -6,24 +6,30 @@ from datetime import datetime, timedelta, timezone
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import admin_routes, auth_routes, teacher_routes
 from app.bot import router as bot_module
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, engine
+from app.core.database import AsyncSessionLocal, engine, get_db
 from app.core.security import get_password_hash
 from app.models import Base, Center, Exam, Student
+from app.models.submission import Submission
+from app.services.pdf_generator import PDFGenerator
 
 templates = Jinja2Templates(directory="app/web/templates")
 
 
 async def seed_initial_data():
     async with AsyncSessionLocal() as db:
+        # SuperAdmin profilini yaratish (agar yo'q bo'lsa)
+        await auth_routes.get_or_create_superadmin_record(db)
+
         res = await db.execute(select(Center).where(Center.login == "demo"))
         if res.scalar_one_or_none():
             return
@@ -115,8 +121,71 @@ app.include_router(teacher_routes.router)
 
 
 @app.get("/")
-async def root_redirect():
-    return RedirectResponse(url="/superadmin")
+async def public_landing_page(request: Request):
+    """Asosiy ommaviy vitrina sahifasi (SuperAdminga avtomatik o'tib ketmaydi)."""
+    return templates.TemplateResponse(request=request, name="landing.html")
+
+
+@app.get("/api/public/pin/{pin_code}/pdf")
+async def public_student_pdf_by_pin(
+    pin_code: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Ota-onalar veb-saytdan 5 xonali PIN terib farzandining oxirgi PDF natijasini olishi."""
+    clean_pin = pin_code.strip()
+    student = (
+        await db.execute(select(Student).where(Student.unique_pin == clean_pin))
+    ).scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Bunday PIN-kodli o'quvchi topilmadi")
+
+    sub = (
+        await db.execute(
+            select(Submission)
+            .where(Submission.student_id == student.id)
+            .order_by(Submission.id.desc())
+        )
+    ).scalars().first()
+    if not sub:
+        raise HTTPException(
+            status_code=404,
+            detail="O'quvchi topildi, lekin hali tekshirilgan test natijalari yo'q",
+        )
+
+    exam = (await db.execute(select(Exam).where(Exam.id == sub.exam_id))).scalar_one_or_none()
+    center = (
+        await db.execute(select(Center).where(Center.id == student.center_id))
+    ).scalar_one_or_none()
+    all_subs = (
+        await db.execute(
+            select(Submission)
+            .where(Submission.exam_id == exam.id)
+            .order_by(Submission.score.desc())
+        )
+    ).scalars().all()
+    rank = next((i for i, s in enumerate(all_subs, start=1) if s.student_id == student.id), 1)
+
+    pdf_bytes = PDFGenerator.generate_student_xray_pdf(
+        center_name=center.name if center else "ZehnPro Markazi",
+        exam_title=exam.title,
+        subject=exam.subject,
+        scoring_type=exam.scoring_type,
+        student_name=student.full_name,
+        student_pin=student.unique_pin,
+        rank=rank,
+        total_students=len(all_subs),
+        score=sub.score,
+        correct_count=sub.correct_count,
+        total_questions=exam.total_questions,
+        percentage=sub.percentage,
+        topic_analysis=sub.topic_analysis,
+    )
+    filename = f"Rentgen_{student.full_name.replace(' ', '_')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
 
 
 @app.get("/superadmin")

@@ -42,57 +42,59 @@
     <header class="bg-white/90 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30">
         <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between flex-wrap gap-3">
             <div class="flex items-center gap-3.5">
-                <div
+                <a href="/"
                     class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-indigo-600 to-emerald-500 flex items-center justify-center font-extrabold text-white text-xl shadow-md shadow-indigo-500/20">
-                    Z</div>
+                    Z</a>
                 <div>
                     <h1 class="font-extrabold text-lg text-slate-900 tracking-tight flex items-center gap-2">
                         ZehnPro <span
                             class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">Enterprise
                             SuperAdmin</span>
                     </h1>
-                    <p class="text-xs text-slate-500 font-medium">Markazlar, obunalar, Cascade CRUD va Billing nazorati
-                    </p>
+                    <p class="text-xs text-slate-500 font-medium">Markazlar, obunalar, Cascade CRUD va Xavfsizlik
+                        nazorati</p>
                 </div>
             </div>
-            <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-2">
+                <button x-show="isAuthenticated" @click="openProfileModal()"
+                    class="px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-extrabold transition">
+                    ⚙️ Admin Profil (<span x-text="adminProfile.login || 'admin'"></span>)
+                </button>
                 <button x-show="isAuthenticated" @click="exportCentersCSV()"
                     class="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold transition">
-                    📥 Excel (CSV) Eksport
+                    📥 Excel (CSV)
                 </button>
                 <a href="/webapp" target="_blank"
-                    class="px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-extrabold transition flex items-center gap-2 shadow-sm">
-                    📱 O'qituvchi Mini App
+                    class="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-extrabold transition">
+                    📱 Mini App
                 </a>
                 <button x-show="isAuthenticated" @click="logout()"
-                    class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 text-xs font-extrabold transition">
+                    class="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 text-xs font-extrabold transition">
                     Chiqish
                 </button>
             </div>
         </div>
     </header>
 
-    <!-- 1. LOGIN EKRANI -->
+    <!-- 1. XAVFSIZ LOGIN EKRANI (Parol ko'rsatilmaydi) -->
     <main x-show="!isAuthenticated" x-cloak class="max-w-md mx-auto mt-20 px-6">
         <div class="card rounded-3xl p-8">
             <div class="text-center mb-6">
                 <span
-                    class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold mb-2">Boshqaruv
-                    Paneli</span>
+                    class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold mb-2">Yopiq
+                    Hudud</span>
                 <h2 class="text-2xl font-extrabold text-slate-900">SuperAdmin Kirish</h2>
-                <p class="text-xs text-slate-500 mt-1">Standart: login <code
-                        class="text-indigo-600 font-bold">admin</code> / parol <code
-                        class="text-indigo-600 font-bold">admin123</code></p>
+                <p class="text-xs text-slate-500 mt-1">Tizim boshqaruvi uchun maxfiy login va parolingizni kiriting</p>
             </div>
             <form @submit.prevent="login()" class="space-y-4">
                 <div>
                     <label class="text-xs text-slate-600 font-bold">Admin Login</label>
-                    <input type="text" x-model="loginForm.login" required
+                    <input type="text" x-model="loginForm.login" required placeholder="Login"
                         class="w-full mt-1 px-4 py-3 rounded-xl bg-slate-50 border border-slate-300 focus:border-indigo-600 focus:bg-white focus:outline-none text-sm font-medium">
                 </div>
                 <div>
                     <label class="text-xs text-slate-600 font-bold">Maxfiy Parol</label>
-                    <input type="password" x-model="loginForm.password" required
+                    <input type="password" x-model="loginForm.password" required placeholder="••••••••"
                         class="w-full mt-1 px-4 py-3 rounded-xl bg-slate-50 border border-slate-300 focus:border-indigo-600 focus:bg-white focus:outline-none text-sm font-medium">
                 </div>
                 <p x-show="errorMsg" x-text="errorMsg" class="text-xs text-rose-600 font-bold"></p>
@@ -106,7 +108,7 @@
 
     <!-- 2. SUPERADMIN DASHBOARD -->
     <main x-show="isAuthenticated" x-cloak class="max-w-7xl mx-auto px-6 py-8 space-y-8">
-        <!-- Statistik Kartalar (5 ta KPI) -->
+        <!-- Statistik Kartalar -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div class="card rounded-2xl p-5 border-l-4 border-l-indigo-600">
                 <p class="text-[11px] font-extrabold text-slate-400 uppercase">Jami Markazlar</p>
@@ -196,7 +198,7 @@
                 </form>
             </div>
 
-            <!-- O'ng ustun: Markazlar Jadvali, Qidiruv, Bulk Actions va Pagination -->
+            <!-- O'ng ustun: Markazlar Jadvali -->
             <div class="lg:col-span-8 card rounded-3xl p-6 space-y-4">
                 <div class="flex items-center justify-between flex-wrap gap-3">
                     <div>
@@ -241,7 +243,7 @@
                     </select>
                 </div>
 
-                <!-- OMMAVIY AMALLAR PANELI (BULK ACTIONS BAR) -->
+                <!-- OMMAVIY AMALLAR PANELI -->
                 <div
                     class="p-3 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-between flex-wrap gap-2">
                     <label class="flex items-center gap-2 text-xs font-extrabold text-slate-700 cursor-pointer">
@@ -372,7 +374,82 @@
         </div>
     </main>
 
-    <!-- ==================== MODAL 1: MARKAZNI TAHRIRLASH (EDIT MODAL) ==================== -->
+    <!-- ==================== MODAL 0: SUPERADMIN PROFIL VA XAVFSIZLIK ==================== -->
+    <div x-show="showProfileModal" x-cloak
+        class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 border border-slate-200 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                    <span
+                        class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">Xavfsizlik</span>
+                    <h3 class="font-extrabold text-base text-slate-900 mt-0.5">⚙️ SuperAdmin Profilini Tahrirlash</h3>
+                </div>
+                <button @click="showProfileModal = false"
+                    class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+
+            <div class="space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Ism / Sarlavha</label>
+                        <input type="text" x-model="profileForm.name"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Admin Login *</label>
+                        <input type="text" x-model="profileForm.login"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-mono font-bold text-indigo-600">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Telefon raqam</label>
+                        <input type="text" x-model="profileForm.phone"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Bot Xabarnoma TG ID</label>
+                        <input type="text" x-model="profileForm.owner_telegram_id" placeholder="Telegram ID"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-mono font-semibold">
+                    </div>
+                </div>
+
+                <div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                    <div>
+                        <label class="text-xs font-extrabold text-slate-800">Joriy Parol (Tasdiqlash uchun shart)
+                            *</label>
+                        <input type="password" x-model="profileForm.current_password"
+                            placeholder="Joriy parolingizni kiriting"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Yangi Parol (Agar o'zgartirmoqchi
+                            bo'lsangiz)</label>
+                        <input type="password" x-model="profileForm.new_password"
+                            placeholder="Bo'sh qolsa eski parol qoladi"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold">
+                    </div>
+                </div>
+
+                <p class="text-[11px] text-slate-500">
+                    💡 <i>Login yoki parolni yangilasangiz ham Telegram ID bazada saqlanib qoladi va Admin Bot uzilib
+                        qolmaydi.</i>
+                </p>
+
+                <div class="flex gap-2 pt-2">
+                    <button @click="showProfileModal = false"
+                        class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-xs">Bekor
+                        qilish</button>
+                    <button @click="saveAdminProfile()"
+                        class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs">💾
+                        Saqlash</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 1: MARKAZNI TAHRIRLASH ==================== -->
     <div x-show="editingCenter" x-cloak
         class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 border border-slate-200 shadow-2xl">
@@ -442,7 +519,7 @@
         </div>
     </div>
 
-    <!-- ==================== MODAL 2: MARKAZ ICHINI KO'RISH (INSPECT MODAL) ==================== -->
+    <!-- ==================== MODAL 2: MARKAZ ICHINI KO'RISH ==================== -->
     <div x-show="inspectedData" x-cloak
         class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
         <div
@@ -460,7 +537,6 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto pr-1 flex-1">
-                <!-- O'quvchilar -->
                 <div class="space-y-2">
                     <h4 class="text-xs font-extrabold text-slate-500 uppercase">
                         👨‍🎓 O'quvchilar (<span x-text="inspectedData?.students?.length || 0"></span>)
@@ -480,7 +556,6 @@
                     </div>
                 </div>
 
-                <!-- Imtihonlar -->
                 <div class="space-y-2">
                     <h4 class="text-xs font-extrabold text-slate-500 uppercase">
                         📝 Testlar (<span x-text="inspectedData?.exams?.length || 0"></span>)
@@ -508,12 +583,15 @@
                 isAuthenticated: false,
                 errorMsg: '',
                 toast: { show: false, message: '', type: 'success' },
-                loginForm: { login: 'admin', password: '' },
+                loginForm: { login: '', password: '' },
+                adminProfile: { name: 'SuperAdmin', login: 'admin', phone: '', owner_telegram_id: '' },
+                showProfileModal: false,
+                profileForm: { name: '', login: '', phone: '', owner_telegram_id: '', current_password: '', new_password: '' },
+
                 stats: { total_centers: 0, active_centers: 0, total_students: 0, total_exams: 0, total_submissions: 0, estimated_mrr: 0 },
                 centers: [],
                 newCenter: { name: '', phone: '+998', login: '', password: '', owner_telegram_id: '', plan_type: 'pro', days: 30 },
 
-                // Filter, Search, Pagination & Bulk
                 searchQuery: '',
                 planFilter: 'ALL',
                 statusFilter: 'ALL',
@@ -521,7 +599,6 @@
                 pageSize: 10,
                 selectedCenterIds: [],
 
-                // Modals
                 editingCenter: null,
                 inspectedData: null,
 
@@ -570,8 +647,13 @@
                     formData.append('login', this.loginForm.login);
                     formData.append('password', this.loginForm.password);
                     const res = await fetch('/api/auth/login', { method: 'POST', body: formData });
-                    if (res.ok) { await this.loadOverview(); }
-                    else { const err = await res.json(); this.errorMsg = err.detail || 'Xatolik yuz berdi'; }
+                    if (res.ok) {
+                        this.loginForm.password = '';
+                        await this.loadOverview();
+                    } else {
+                        const err = await res.json();
+                        this.errorMsg = err.detail || 'Xatolik yuz berdi';
+                    }
                 },
 
                 async loadOverview() {
@@ -581,8 +663,41 @@
                         this.stats = data.stats;
                         this.centers = data.centers;
                         this.isAuthenticated = true;
+                        const profRes = await fetch('/api/auth/admin-profile');
+                        if (profRes.ok) {
+                            this.adminProfile = await profRes.json();
+                        }
                     } else {
                         this.isAuthenticated = false;
+                    }
+                },
+
+                openProfileModal() {
+                    this.profileForm = {
+                        name: this.adminProfile.name || 'SuperAdmin',
+                        login: this.adminProfile.login || 'admin',
+                        phone: this.adminProfile.phone || '',
+                        owner_telegram_id: this.adminProfile.owner_telegram_id || '',
+                        current_password: '',
+                        new_password: ''
+                    };
+                    this.showProfileModal = true;
+                },
+
+                async saveAdminProfile() {
+                    const res = await fetch('/api/auth/admin-profile', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(this.profileForm)
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        this.adminProfile = data.profile;
+                        this.showProfileModal = false;
+                        this.notify(data.message);
+                    } else {
+                        const err = await res.json();
+                        this.notify(err.detail || 'Xatolik', 'error');
                     }
                 },
 

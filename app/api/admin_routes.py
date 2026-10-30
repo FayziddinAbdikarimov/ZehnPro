@@ -16,14 +16,12 @@ router = APIRouter(prefix="/api/admin", tags=["SuperAdmin"])
 
 
 def _now_for_dt(sample_dt: Optional[datetime] = None) -> datetime:
-    """Baza ustuni timezone-aware yoki naive ekanligiga qarab mos vaqtni qaytaradi."""
     if sample_dt is not None and sample_dt.tzinfo is None:
         return datetime.utcnow()
     return datetime.now(timezone.utc)
 
 
 async def _cascade_delete_centers(center_ids: List[int], db: AsyncSession) -> int:
-    """Berilgan markazlarni va ularga tegishli barcha natija, test hamda o'quvchilarni o'chiradi."""
     if not center_ids:
         return 0
 
@@ -44,7 +42,9 @@ async def _cascade_delete_centers(center_ids: List[int], db: AsyncSession) -> in
 
     await db.execute(delete(Exam).where(Exam.center_id.in_(center_ids)))
     await db.execute(delete(Student).where(Student.center_id.in_(center_ids)))
-    res = await db.execute(delete(Center).where(Center.id.in_(center_ids)))
+    res = await db.execute(
+        delete(Center).where(Center.id.in_(center_ids), Center.plan_type != "superadmin")
+    )
     await db.commit()
     return res.rowcount or len(center_ids)
 
@@ -54,8 +54,10 @@ async def get_admin_overview(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """SuperAdmin uchun barcha markazlar va platforma statistikasi (N+1 siz optimallashgan)."""
-    centers_res = await db.execute(select(Center).order_by(Center.id.desc()))
+    """SuperAdmin uchun barcha markazlar va platforma statistikasi."""
+    centers_res = await db.execute(
+        select(Center).where(Center.plan_type != "superadmin").order_by(Center.id.desc())
+    )
     centers = centers_res.scalars().all()
 
     total_students = (await db.execute(select(func.count(Student.id)))).scalar() or 0
@@ -124,8 +126,9 @@ async def get_center_details(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Markazning ichidagi o'quvchilar va imtihonlar ro'yxatini ko'rish."""
-    res = await db.execute(select(Center).where(Center.id == center_id))
+    res = await db.execute(
+        select(Center).where(Center.id == center_id, Center.plan_type != "superadmin")
+    )
     center = res.scalar_one_or_none()
     if not center:
         raise HTTPException(status_code=404, detail="Markaz topilmadi")
@@ -173,7 +176,6 @@ async def create_new_center(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Yangi o'quv markazi yoki repetitor qo'shish."""
     login = payload.get("login", "").strip()
     password = payload.get("password", "").strip()
     name = payload.get("name", "").strip()
@@ -191,13 +193,17 @@ async def create_new_center(
     days = int(payload.get("days", 30))
     sub_until = datetime.now(timezone.utc) + timedelta(days=days)
 
+    plan = payload.get("plan_type", "pro")
+    if plan == "superadmin":
+        plan = "pro"
+
     new_center = Center(
         name=name,
         phone=payload.get("phone", "").strip(),
         login=login,
         password_hash=get_password_hash(password),
         owner_telegram_id=tg_id,
-        plan_type=payload.get("plan_type", "pro"),
+        plan_type=plan,
         subscription_until=sub_until,
         is_active=True,
     )
@@ -213,8 +219,9 @@ async def update_center_details(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Markazning barcha ma'lumotlarini (login, parol, TG ID, tarif, obuna sanasi) tahrirlash."""
-    res = await db.execute(select(Center).where(Center.id == center_id))
+    res = await db.execute(
+        select(Center).where(Center.id == center_id, Center.plan_type != "superadmin")
+    )
     center = res.scalar_one_or_none()
     if not center:
         raise HTTPException(status_code=404, detail="Markaz topilmadi")
@@ -232,7 +239,9 @@ async def update_center_details(
 
     center.name = new_name
     center.phone = (payload.get("phone") or "").strip()
-    center.plan_type = payload.get("plan_type") or center.plan_type
+    new_plan = payload.get("plan_type") or center.plan_type
+    if new_plan != "superadmin":
+        center.plan_type = new_plan
 
     if "is_active" in payload:
         center.is_active = bool(payload["is_active"])
@@ -267,8 +276,9 @@ async def update_center_subscription(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Markaz obunasini uzaytirish, bloklash yoki Telegram ID bog'lash."""
-    res = await db.execute(select(Center).where(Center.id == center_id))
+    res = await db.execute(
+        select(Center).where(Center.id == center_id, Center.plan_type != "superadmin")
+    )
     center = res.scalar_one_or_none()
     if not center:
         raise HTTPException(status_code=404, detail="Markaz topilmadi")
@@ -299,8 +309,9 @@ async def delete_single_center(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Markazni barcha o'quvchilari, testlari va natijalari bilan birga Cascade o'chirish."""
-    res = await db.execute(select(Center).where(Center.id == center_id))
+    res = await db.execute(
+        select(Center).where(Center.id == center_id, Center.plan_type != "superadmin")
+    )
     center = res.scalar_one_or_none()
     if not center:
         raise HTTPException(status_code=404, detail="Markaz topilmadi")
@@ -315,7 +326,6 @@ async def bulk_delete_centers(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Tanlangan markazlarni barcha ma'lumotlari bilan ommaviy (Cascade) o'chirish."""
     if not center_ids:
         raise HTTPException(status_code=400, detail="Markazlar tanlanmagan")
 
@@ -331,11 +341,12 @@ async def bulk_update_centers(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Tanlangan markazlarga ommaviy amal qo'llash (extend, activate, block)."""
     if not center_ids:
         raise HTTPException(status_code=400, detail="Markazlar tanlanmagan")
 
-    res = await db.execute(select(Center).where(Center.id.in_(center_ids)))
+    res = await db.execute(
+        select(Center).where(Center.id.in_(center_ids), Center.plan_type != "superadmin")
+    )
     centers = res.scalars().all()
 
     for c in centers:
