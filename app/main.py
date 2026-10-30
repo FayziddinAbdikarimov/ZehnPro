@@ -98,6 +98,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+import os
+
+os.makedirs("app/web/static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="app/web/static"), name="static")
 
 app.include_router(auth_routes.router)
