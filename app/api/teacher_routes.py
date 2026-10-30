@@ -1,6 +1,5 @@
-from typing import Any, Dict
-from aiogram.types import BufferedInputFile
-from fastapi import APIRouter, Body, Depends, HTTPException
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -254,21 +253,30 @@ async def submit_speedpad_check(
 async def download_student_xray_pdf(
     exam_id: int,
     student_id: int,
+    tg_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     """Bitta o'quvchining shaxsiy QR-kodli 'Bilim Rentgeni' PDF faylini yuklab olish."""
     exam = (await db.execute(select(Exam).where(Exam.id == exam_id))).scalar_one_or_none()
     student = (await db.execute(select(Student).where(Student.id == student_id))).scalar_one_or_none()
+
+    # Izolyatsiya tekshiruvi: o'quvchi va imtihon bitta markazga tegishli bo'lishi shart
+    if not exam or not student or exam.center_id != student.center_id:
+        raise HTTPException(status_code=404, detail="Natija topilmadi")
+
+    center = (await db.execute(select(Center).where(Center.id == exam.center_id))).scalar_one_or_none()
+    if tg_id and center and center.owner_telegram_id and center.owner_telegram_id != tg_id:
+        raise HTTPException(status_code=403, detail="Ruxsat yo'q: Bu o'quvchi boshqa ustozga tegishli")
+
     sub = (
         await db.execute(
             select(Submission).where(Submission.exam_id == exam_id, Submission.student_id == student_id)
         )
     ).scalar_one_or_none()
 
-    if not exam or not student or not sub:
+    if not sub:
         raise HTTPException(status_code=404, detail="Natija topilmadi")
 
-    center = (await db.execute(select(Center).where(Center.id == exam.center_id))).scalar_one_or_none()
     all_subs = (
         await db.execute(
             select(Submission).where(Submission.exam_id == exam_id).order_by(Submission.score.desc())
@@ -302,6 +310,7 @@ async def download_student_xray_pdf(
 @router.get("/exams/{exam_id}/ranking-pdf")
 async def download_group_ranking_pdf(
     exam_id: int,
+    tg_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     """Guruhning umumiy Reyting jadvali PDF faylini ochish / yuklab olish."""
@@ -310,6 +319,9 @@ async def download_group_ranking_pdf(
         raise HTTPException(status_code=404, detail="Imtihon topilmadi")
 
     center = (await db.execute(select(Center).where(Center.id == exam.center_id))).scalar_one_or_none()
+    if tg_id and center and center.owner_telegram_id and center.owner_telegram_id != tg_id:
+        raise HTTPException(status_code=403, detail="Ruxsat yo'q: Bu imtihon boshqa ustozga tegishli")
+
     all_subs = (
         await db.execute(
             select(Submission).where(Submission.exam_id == exam_id).order_by(Submission.score.desc())
@@ -373,7 +385,11 @@ async def publish_results_to_telegram(
 
     sent_count = 0
     for s in all_subs:
-        student = (await db.execute(select(Student).where(Student.id == s.student_id))).scalar_one_or_none()
+        student = (
+            await db.execute(
+                select(Student).where(Student.id == s.student_id, Student.center_id == center.id)
+            )
+        ).scalar_one_or_none()
         if student and student.parent_telegram_id:
             try:
                 ok = await bot_module.send_latest_student_pdf(student.parent_telegram_id, student, db)

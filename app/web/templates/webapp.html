@@ -235,8 +235,7 @@
 
                 <!-- Shaxsiy PDF Sertifikatni ochish tugmasi -->
                 <div class="pt-2">
-                    <a :href="`/api/teacher/exams/${selectedExamId}/student/${lastCheckedResult?.student_id}/pdf`"
-                        target="_blank"
+                    <a :href="getPdfUrl(lastCheckedResult?.student_id)" target="_blank"
                         class="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-extrabold text-xs flex items-center justify-center gap-2 transition">
                         📄 Shaxsiy QR-kodli Rentgen PDF ni ko'rish / yuklash
                     </a>
@@ -253,7 +252,7 @@
                         <p class="text-xs text-slate-500 font-medium" x-text="currentExam?.title"></p>
                     </div>
                     <div class="flex gap-2">
-                        <a :href="`/api/teacher/exams/${selectedExamId}/ranking-pdf`" target="_blank"
+                        <a :href="getRankingPdfUrl()" target="_blank"
                             class="px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 font-extrabold text-xs">
                             📄 Reyting PDF
                         </a>
@@ -286,8 +285,7 @@
                                     <span class="text-[11px] text-slate-500 font-semibold"
                                         x-text="row.percentage + '%'"></span>
                                 </div>
-                                <a :href="`/api/teacher/exams/${selectedExamId}/student/${row.student_id}/pdf`"
-                                    target="_blank"
+                                <a :href="getPdfUrl(row.student_id)" target="_blank"
                                     class="p-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-400 text-xs"
                                     title="Shaxsiy PDF">
                                     📄
@@ -434,13 +432,52 @@
                 get currentExam() { return this.exams.find(e => e.id == this.selectedExamId) || null; },
                 get currentStudent() { return this.students.find(s => s.id == this.selectedStudentId) || null; },
 
+                // Telegram avtomat-aniqlash sarlavhalarini shakllantirish
+                getRequestHeaders() {
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
+                        headers['X-Telegram-Init-Data'] = window.Telegram.WebApp.initData;
+                        const user = window.Telegram.WebApp.initDataUnsafe?.user;
+                        if (user && user.id) {
+                            headers['X-Telegram-Id'] = String(user.id);
+                            headers['X-Telegram-Name'] = `${user.first_name || ''} ${user.last_name || ''}`.trim();
+                        }
+                    } else {
+                        // Kompyuterda sinash uchun demo rejim
+                        headers['X-Demo-Mode'] = 'true';
+                    }
+                    return headers;
+                },
+
+                // PDF ssilkalarga Telegram ID ni qo'shib yuborish (himoya uchun)
+                getPdfUrl(studentId) {
+                    if (!this.selectedExamId || !studentId) return '#';
+                    let url = `/api/teacher/exams/${this.selectedExamId}/student/${studentId}/pdf`;
+                    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe?.user?.id) {
+                        url += `?tg_id=${window.Telegram.WebApp.initDataUnsafe.user.id}`;
+                    }
+                    return url;
+                },
+
+                getRankingPdfUrl() {
+                    if (!this.selectedExamId) return '#';
+                    let url = `/api/teacher/exams/${this.selectedExamId}/ranking-pdf`;
+                    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe?.user?.id) {
+                        url += `?tg_id=${window.Telegram.WebApp.initDataUnsafe.user.id}`;
+                    }
+                    return url;
+                },
+
                 async initApp() {
-                    if (window.Telegram && window.Telegram.WebApp) { window.Telegram.WebApp.expand(); }
+                    if (window.Telegram && window.Telegram.WebApp) {
+                        window.Telegram.WebApp.expand();
+                    }
                     this.initNewExamKeys();
                     await this.loadDashboard();
                 },
+
                 async loadDashboard() {
-                    const res = await fetch('/api/teacher/dashboard-data', { headers: { 'X-Demo-Mode': 'true' } });
+                    const res = await fetch('/api/teacher/dashboard-data', { headers: this.getRequestHeaders() });
                     if (res.ok) {
                         const data = await res.json();
                         this.center = data.center;
@@ -449,10 +486,12 @@
                         if (this.exams.length && !this.selectedExamId) { this.selectExam(this.exams[0].id); }
                     }
                 },
+
                 selectExam(examId) {
                     this.selectedExamId = examId;
                     if (this.students.length) { this.selectStudentForPad(this.students[0].id); }
                 },
+
                 selectStudentForPad(studentId) {
                     this.selectedStudentId = studentId;
                     this.currentQ = 1;
@@ -460,12 +499,15 @@
                     this.padAnswers = existing ? { ...existing.student_answers } : {};
                     this.lastCheckedResult = existing ? { ...existing, student_name: this.currentStudent?.full_name } : null;
                 },
+
                 isStudentChecked(studentId) { return Boolean(this.currentExam?.submissions?.[studentId]); },
+
                 getCurrentQuestionTopic() {
                     if (!this.currentExam) return '';
                     const k = this.currentExam.answer_key[String(this.currentQ)];
                     return k ? k.topic : 'Umumiy';
                 },
+
                 playBeep() {
                     try {
                         const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -479,6 +521,7 @@
                         osc.stop(ctx.currentTime + 0.04);
                     } catch (e) { }
                 },
+
                 tapAnswer(opt) {
                     if (!this.currentExam) return;
                     this.playBeep();
@@ -486,18 +529,21 @@
                     if (this.currentQ < this.currentExam.total_questions) { this.currentQ++; }
                     else { this.submitCurrentStudent(); }
                 },
+
                 stepBack() { if (this.currentQ > 1) this.currentQ--; },
+
                 handleKeydown(e) {
                     if (this.activeTab !== 'speedpad' || ['INPUT', 'SELECT'].includes(e.target.tagName)) return;
                     const map = { '1': 'A', '2': 'B', '3': 'C', '4': 'D', 'a': 'A', 'b': 'B', 'c': 'C', 'd': 'D' };
                     if (map[e.key.toLowerCase()]) { e.preventDefault(); this.tapAnswer(map[e.key.toLowerCase()]); }
                     else if (e.key === 'Backspace') { e.preventDefault(); this.stepBack(); }
                 },
+
                 async submitCurrentStudent() {
                     if (!this.currentExam || !this.currentStudent) return;
                     const res = await fetch('/api/teacher/speedpad/submit', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-Demo-Mode': 'true' },
+                        headers: this.getRequestHeaders(),
                         body: JSON.stringify({
                             exam_id: this.currentExam.id,
                             student_id: this.currentStudent.id,
@@ -512,6 +558,7 @@
                         if (nextUnchecked) { setTimeout(() => this.selectStudentForPad(nextUnchecked.id), 450); }
                     }
                 },
+
                 getRankedSubmissions() {
                     if (!this.currentExam || !this.currentExam.submissions) return [];
                     const rows = Object.values(this.currentExam.submissions).map(sub => {
@@ -520,28 +567,32 @@
                     });
                     return rows.sort((a, b) => b.score - a.score);
                 },
+
                 async publishToTelegram() {
                     if (!this.selectedExamId) return;
                     const res = await fetch(`/api/teacher/exams/${this.selectedExamId}/publish-telegram`, {
                         method: 'POST',
-                        headers: { 'X-Demo-Mode': 'true' }
+                        headers: this.getRequestHeaders()
                     });
                     const data = await res.json();
                     alert(data.message);
                 },
+
                 async createStudent() {
                     const res = await fetch('/api/teacher/students', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-Demo-Mode': 'true' },
+                        headers: this.getRequestHeaders(),
                         body: JSON.stringify(this.newStudent)
                     });
                     if (res.ok) { this.newStudent.full_name = ''; await this.loadDashboard(); }
                 },
+
                 copyParentLink(st) {
                     const link = `https://t.me/ZehnProBot?start=p_${st.unique_pin}`;
                     navigator.clipboard.writeText(link);
                     alert(`${st.full_name} ota-onasi uchun 1-klikda ulanish ssilkasi nusxalandi:\n${link}\n\nYoki ota-ona botga kirib ${st.unique_pin} raqamini yozsa ham avto ulanadi!`);
                 },
+
                 initNewExamKeys() {
                     const keys = {};
                     for (let i = 1; i <= this.newExam.total_questions; i++) {
@@ -549,10 +600,11 @@
                     }
                     this.newExam.answer_key = keys;
                 },
+
                 async saveNewExam() {
                     const res = await fetch('/api/teacher/exams', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-Demo-Mode': 'true' },
+                        headers: this.getRequestHeaders(),
                         body: JSON.stringify(this.newExam)
                     });
                     if (res.ok) {
