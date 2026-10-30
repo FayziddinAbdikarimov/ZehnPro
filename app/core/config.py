@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     BOT_TOKEN: str = ""
     SUPERADMIN_TELEGRAM_ID: int = 0
     SUPERADMIN_LOGIN: str = "admin"
-    SUPERADMIN_PASSWORD: str = "admin123"
+    SUPERADMIN_PASSWORD: str = "7678980002@Af."
 
     model_config = SettingsConfigDict(
         env_file=".env",
