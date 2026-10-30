@@ -85,13 +85,19 @@ async def lifespan(app: FastAPI):
     await seed_initial_data()
 
     bot_task = None
-    if bot_module.is_valid_bot_token(settings.BOT_TOKEN):
+    if (
+        os.getenv("TESTING") != "1"
+        and bot_module.is_valid_bot_token(settings.BOT_TOKEN)
+    ):
         bot_module.bot_instance = Bot(
             token=settings.BOT_TOKEN,
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
-        bot_module.dp_instance = Dispatcher()
-        bot_module.dp_instance.include_router(bot_module.bot_router)
+        if bot_module.dp_instance is None:
+            bot_module.dp_instance = Dispatcher()
+        if bot_module.bot_router.parent_router is None:
+            bot_module.dp_instance.include_router(bot_module.bot_router)
+
         await bot_module.bot_instance.delete_webhook(drop_pending_updates=True)
         bot_task = asyncio.create_task(
             bot_module.dp_instance.start_polling(bot_module.bot_instance)
@@ -104,7 +110,6 @@ async def lifespan(app: FastAPI):
     if bot_module.bot_instance:
         await bot_module.bot_instance.session.close()
     await engine.dispose()
-
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
