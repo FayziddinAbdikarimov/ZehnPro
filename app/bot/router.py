@@ -117,7 +117,7 @@ async def cmd_start(message: Message):
         )
         center = center_res.scalar_one_or_none()
         if center:
-            webapp_url = getattr(settings, "WEBAPP_URL", "https://your-domain.com/webapp")
+            webapp_url = getattr(settings, "WEBAPP_URL", "https://zehnpro.onrender.com/webapp")
             kb = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
