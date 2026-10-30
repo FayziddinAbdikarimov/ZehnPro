@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_superadmin
@@ -15,12 +15,46 @@ from app.models.submission import Submission
 router = APIRouter(prefix="/api/admin", tags=["SuperAdmin"])
 
 
+def _now_for_dt(sample_dt: Optional[datetime] = None) -> datetime:
+    """Baza ustuni timezone-aware yoki naive ekanligiga qarab mos vaqtni qaytaradi."""
+    if sample_dt is not None and sample_dt.tzinfo is None:
+        return datetime.utcnow()
+    return datetime.now(timezone.utc)
+
+
+async def _cascade_delete_centers(center_ids: List[int], db: AsyncSession) -> int:
+    """Berilgan markazlarni va ularga tegishli barcha natija, test hamda o'quvchilarni o'chiradi."""
+    if not center_ids:
+        return 0
+
+    exam_ids_res = await db.execute(
+        select(Exam.id).where(Exam.center_id.in_(center_ids))
+    )
+    exam_ids = list(exam_ids_res.scalars().all())
+
+    stud_ids_res = await db.execute(
+        select(Student.id).where(Student.center_id.in_(center_ids))
+    )
+    stud_ids = list(stud_ids_res.scalars().all())
+
+    if exam_ids:
+        await db.execute(delete(Submission).where(Submission.exam_id.in_(exam_ids)))
+    if stud_ids:
+        await db.execute(delete(Submission).where(Submission.student_id.in_(stud_ids)))
+
+    await db.execute(delete(Exam).where(Exam.center_id.in_(center_ids)))
+    await db.execute(delete(Student).where(Student.center_id.in_(center_ids)))
+    res = await db.execute(delete(Center).where(Center.id.in_(center_ids)))
+    await db.commit()
+    return res.rowcount or len(center_ids)
+
+
 @router.get("/overview")
 async def get_admin_overview(
     _: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """SuperAdmin uchun barcha markazlar va platforma statistikasi."""
+    """SuperAdmin uchun barcha markazlar va platforma statistikasi (N+1 siz optimallashgan)."""
     centers_res = await db.execute(select(Center).order_by(Center.id.desc()))
     centers = centers_res.scalars().all()
 
@@ -28,14 +62,31 @@ async def get_admin_overview(
     total_exams = (await db.execute(select(func.count(Exam.id)))).scalar() or 0
     total_subs = (await db.execute(select(func.count(Submission.id)))).scalar() or 0
 
+    stud_counts_res = await db.execute(
+        select(Student.center_id, func.count(Student.id)).group_by(Student.center_id)
+    )
+    stud_counts = dict(stud_counts_res.all())
+
+    exam_counts_res = await db.execute(
+        select(Exam.center_id, func.count(Exam.id)).group_by(Exam.center_id)
+    )
+    exam_counts = dict(exam_counts_res.all())
+
+    sub_counts_res = await db.execute(
+        select(Exam.center_id, func.count(Submission.id))
+        .join(Submission, Submission.exam_id == Exam.id)
+        .group_by(Exam.center_id)
+    )
+    sub_counts = dict(sub_counts_res.all())
+
+    plan_prices = {"trial": 0, "pro": 150000, "enterprise": 350000}
+    estimated_mrr = 0
+
     centers_list = []
     for c in centers:
-        s_count = (
-            await db.execute(select(func.count(Student.id)).where(Student.center_id == c.id))
-        ).scalar() or 0
-        e_count = (
-            await db.execute(select(func.count(Exam.id)).where(Exam.center_id == c.id))
-        ).scalar() or 0
+        is_valid = bool(c.has_valid_subscription)
+        if is_valid:
+            estimated_mrr += plan_prices.get((c.plan_type or "pro").lower(), 150000)
 
         centers_list.append({
             "id": c.id,
@@ -43,12 +94,15 @@ async def get_admin_overview(
             "phone": c.phone or "-",
             "login": c.login,
             "owner_telegram_id": c.owner_telegram_id,
-            "plan_type": c.plan_type,
+            "plan_type": c.plan_type or "pro",
             "is_active": c.is_active,
-            "has_valid_subscription": c.has_valid_subscription,
-            "subscription_until": c.subscription_until.strftime("%Y-%m-%d") if c.subscription_until else "Cheksiz",
-            "students_count": s_count,
-            "exams_count": e_count,
+            "has_valid_subscription": is_valid,
+            "subscription_until": c.subscription_until.strftime("%Y-%m-%d")
+            if c.subscription_until
+            else "Cheksiz",
+            "students_count": stud_counts.get(c.id, 0),
+            "exams_count": exam_counts.get(c.id, 0),
+            "submissions_count": sub_counts.get(c.id, 0),
         })
 
     return {
@@ -58,8 +112,58 @@ async def get_admin_overview(
             "total_students": total_students,
             "total_exams": total_exams,
             "total_submissions": total_subs,
+            "estimated_mrr": estimated_mrr,
         },
         "centers": centers_list,
+    }
+
+
+@router.get("/centers/{center_id}/details")
+async def get_center_details(
+    center_id: int,
+    _: dict = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Markazning ichidagi o'quvchilar va imtihonlar ro'yxatini ko'rish."""
+    res = await db.execute(select(Center).where(Center.id == center_id))
+    center = res.scalar_one_or_none()
+    if not center:
+        raise HTTPException(status_code=404, detail="Markaz topilmadi")
+
+    studs = (
+        await db.execute(
+            select(Student).where(Student.center_id == center.id).order_by(Student.full_name)
+        )
+    ).scalars().all()
+
+    exams = (
+        await db.execute(
+            select(Exam).where(Exam.center_id == center.id).order_by(Exam.id.desc())
+        )
+    ).scalars().all()
+
+    return {
+        "center": {"id": center.id, "name": center.name, "login": center.login},
+        "students": [
+            {
+                "id": s.id,
+                "full_name": s.full_name,
+                "group_name": s.group_name,
+                "unique_pin": s.unique_pin,
+                "parent_linked": bool(s.parent_telegram_id),
+            }
+            for s in studs
+        ],
+        "exams": [
+            {
+                "id": e.id,
+                "title": e.title,
+                "subject": e.subject,
+                "scoring_type": e.scoring_type,
+                "total_questions": e.total_questions,
+            }
+            for e in exams
+        ],
     }
 
 
@@ -102,6 +206,58 @@ async def create_new_center(
     return {"status": "ok", "message": f"{name} muvaffaqiyatli qo'shildi!"}
 
 
+@router.put("/centers/{center_id}")
+async def update_center_details(
+    center_id: int,
+    payload: Dict[str, Any] = Body(...),
+    _: dict = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Markazning barcha ma'lumotlarini (login, parol, TG ID, tarif, obuna sanasi) tahrirlash."""
+    res = await db.execute(select(Center).where(Center.id == center_id))
+    center = res.scalar_one_or_none()
+    if not center:
+        raise HTTPException(status_code=404, detail="Markaz topilmadi")
+
+    new_name = (payload.get("name") or "").strip()
+    new_login = (payload.get("login") or "").strip()
+    if not new_name or not new_login:
+        raise HTTPException(status_code=400, detail="Markaz nomi va login bo'sh bo'lishi mumkin emas")
+
+    if new_login != center.login:
+        dup = await db.execute(select(Center).where(Center.login == new_login))
+        if dup.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Bu login boshqa markazda band!")
+        center.login = new_login
+
+    center.name = new_name
+    center.phone = (payload.get("phone") or "").strip()
+    center.plan_type = payload.get("plan_type") or center.plan_type
+
+    if "is_active" in payload:
+        center.is_active = bool(payload["is_active"])
+
+    raw_tg = str(payload.get("owner_telegram_id") or "").strip()
+    center.owner_telegram_id = int(raw_tg) if raw_tg.isdigit() else None
+
+    new_pass = (payload.get("new_password") or "").strip()
+    if new_pass:
+        center.password_hash = get_password_hash(new_pass)
+
+    sub_date_str = (payload.get("subscription_until") or "").strip()
+    if sub_date_str and sub_date_str != "Cheksiz":
+        try:
+            parsed_dt = datetime.strptime(sub_date_str, "%Y-%m-%d")
+            if center.subscription_until is None or center.subscription_until.tzinfo is not None:
+                parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+            center.subscription_until = parsed_dt
+        except ValueError:
+            pass
+
+    await db.commit()
+    return {"status": "ok", "message": "Markaz ma'lumotlari yangilandi!"}
+
+
 @router.post("/centers/{center_id}/subscription")
 async def update_center_subscription(
     center_id: int,
@@ -125,9 +281,76 @@ async def update_center_subscription(
         center.owner_telegram_id = int(clean_tg) if clean_tg.isdigit() else None
 
     if add_days != 0:
-        now = datetime.now(timezone.utc)
-        base_date = center.subscription_until if (center.subscription_until and center.subscription_until > now) else now
+        now = _now_for_dt(center.subscription_until)
+        base_date = (
+            center.subscription_until
+            if (center.subscription_until and center.subscription_until > now)
+            else now
+        )
         center.subscription_until = base_date + timedelta(days=add_days)
 
     await db.commit()
     return {"status": "ok"}
+
+
+@router.delete("/centers/{center_id}")
+async def delete_single_center(
+    center_id: int,
+    _: dict = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Markazni barcha o'quvchilari, testlari va natijalari bilan birga Cascade o'chirish."""
+    res = await db.execute(select(Center).where(Center.id == center_id))
+    center = res.scalar_one_or_none()
+    if not center:
+        raise HTTPException(status_code=404, detail="Markaz topilmadi")
+
+    await _cascade_delete_centers([center_id], db)
+    return {"status": "ok", "message": "Markaz va uning barcha ma'lumotlari butunlay o'chirildi!"}
+
+
+@router.post("/centers/bulk-delete")
+async def bulk_delete_centers(
+    center_ids: List[int] = Body(..., embed=True),
+    _: dict = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tanlangan markazlarni barcha ma'lumotlari bilan ommaviy (Cascade) o'chirish."""
+    if not center_ids:
+        raise HTTPException(status_code=400, detail="Markazlar tanlanmagan")
+
+    deleted = await _cascade_delete_centers(center_ids, db)
+    return {"status": "ok", "deleted_count": deleted}
+
+
+@router.post("/centers/bulk-action")
+async def bulk_update_centers(
+    center_ids: List[int] = Body(...),
+    action: str = Body(...),
+    add_days: int = Body(30),
+    _: dict = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tanlangan markazlarga ommaviy amal qo'llash (extend, activate, block)."""
+    if not center_ids:
+        raise HTTPException(status_code=400, detail="Markazlar tanlanmagan")
+
+    res = await db.execute(select(Center).where(Center.id.in_(center_ids)))
+    centers = res.scalars().all()
+
+    for c in centers:
+        if action == "activate":
+            c.is_active = True
+        elif action == "block":
+            c.is_active = False
+        elif action == "extend":
+            now = _now_for_dt(c.subscription_until)
+            base_date = (
+                c.subscription_until
+                if (c.subscription_until and c.subscription_until > now)
+                else now
+            )
+            c.subscription_until = base_date + timedelta(days=add_days)
+
+    await db.commit()
+    return {"status": "ok", "updated_count": len(centers)}

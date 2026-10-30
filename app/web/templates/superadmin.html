@@ -21,14 +21,26 @@
             border: 1px solid #E2E8F0;
             box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.05);
         }
+
+        [x-cloak] {
+            display: none !important;
+        }
     </style>
 </head>
 
-<body class="min-h-screen antialiased" x-data="superAdminApp()" x-init="init()">
+<body class="min-h-screen antialiased pb-16" x-data="superAdminApp()" x-init="init()">
+
+    <!-- TOAST XABARNOMA -->
+    <div x-show="toast.show" x-transition x-cloak
+        class="fixed top-5 right-5 z-50 max-w-md px-5 py-3.5 rounded-2xl shadow-2xl border flex items-center gap-3 text-xs font-extrabold"
+        :class="toast.type === 'error' ? 'bg-rose-600 text-white border-rose-700' : 'bg-slate-900 text-white border-slate-800'">
+        <span x-text="toast.message"></span>
+        <button @click="toast.show = false" class="opacity-75 hover:opacity-100">✕</button>
+    </div>
 
     <!-- Yuqori Navigatsiya -->
     <header class="bg-white/90 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30">
-        <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+        <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between flex-wrap gap-3">
             <div class="flex items-center gap-3.5">
                 <div
                     class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-indigo-600 to-emerald-500 flex items-center justify-center font-extrabold text-white text-xl shadow-md shadow-indigo-500/20">
@@ -36,19 +48,24 @@
                 <div>
                     <h1 class="font-extrabold text-lg text-slate-900 tracking-tight flex items-center gap-2">
                         ZehnPro <span
-                            class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">SuperAdmin
-                            Desktop</span>
+                            class="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">Enterprise
+                            SuperAdmin</span>
                     </h1>
-                    <p class="text-xs text-slate-500 font-medium">O'quv markazlari, obunalar va billing nazorati</p>
+                    <p class="text-xs text-slate-500 font-medium">Markazlar, obunalar, Cascade CRUD va Billing nazorati
+                    </p>
                 </div>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2.5">
+                <button x-show="isAuthenticated" @click="exportCentersCSV()"
+                    class="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold transition">
+                    📥 Excel (CSV) Eksport
+                </button>
                 <a href="/webapp" target="_blank"
-                    class="px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-sm font-bold transition flex items-center gap-2 shadow-sm">
-                    📱 O'qituvchi Mini App (Ochish)
+                    class="px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-extrabold transition flex items-center gap-2 shadow-sm">
+                    📱 O'qituvchi Mini App
                 </a>
                 <button x-show="isAuthenticated" @click="logout()"
-                    class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 text-sm font-bold transition">
+                    class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 text-xs font-extrabold transition">
                     Chiqish
                 </button>
             </div>
@@ -56,14 +73,14 @@
     </header>
 
     <!-- 1. LOGIN EKRANI -->
-    <main x-show="!isAuthenticated" class="max-w-md mx-auto mt-20 px-6">
+    <main x-show="!isAuthenticated" x-cloak class="max-w-md mx-auto mt-20 px-6">
         <div class="card rounded-3xl p-8">
             <div class="text-center mb-6">
                 <span
                     class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold mb-2">Boshqaruv
                     Paneli</span>
                 <h2 class="text-2xl font-extrabold text-slate-900">SuperAdmin Kirish</h2>
-                <p class="text-xs text-slate-500 mt-1">Default: login <code
+                <p class="text-xs text-slate-500 mt-1">Standart: login <code
                         class="text-indigo-600 font-bold">admin</code> / parol <code
                         class="text-indigo-600 font-bold">admin123</code></p>
             </div>
@@ -88,171 +105,465 @@
     </main>
 
     <!-- 2. SUPERADMIN DASHBOARD -->
-    <main x-show="isAuthenticated" class="max-w-7xl mx-auto px-6 py-8 space-y-8" style="display: none;">
-        <!-- Statistik Kartalar -->
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-5">
+    <main x-show="isAuthenticated" x-cloak class="max-w-7xl mx-auto px-6 py-8 space-y-8">
+        <!-- Statistik Kartalar (5 ta KPI) -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div class="card rounded-2xl p-5 border-l-4 border-l-indigo-600">
-                <p class="text-xs font-bold text-slate-500 uppercase">Jami O'quv Markazlar</p>
-                <p class="text-3xl font-extrabold mt-1 text-slate-900" x-text="stats.total_centers">0</p>
-                <span class="text-xs font-semibold text-emerald-600">Faol obuna: <b x-text="stats.active_centers"></b>
-                    ta</span>
+                <p class="text-[11px] font-extrabold text-slate-400 uppercase">Jami Markazlar</p>
+                <p class="text-3xl font-black mt-1 text-slate-900" x-text="stats.total_centers">0</p>
+                <span class="text-xs font-bold text-emerald-600">Faol: <b x-text="stats.active_centers"></b> ta</span>
             </div>
             <div class="card rounded-2xl p-5 border-l-4 border-l-emerald-500">
-                <p class="text-xs font-bold text-slate-500 uppercase">Bazadagi O'quvchilar</p>
-                <p class="text-3xl font-extrabold mt-1 text-indigo-600" x-text="stats.total_students">0</p>
-                <span class="text-xs text-slate-500">5 xonali PIN berilgan</span>
+                <p class="text-[11px] font-extrabold text-slate-400 uppercase">Taxminiy Oylik MRR</p>
+                <p class="text-2xl font-black mt-1 text-emerald-600" x-text="formatMoney(stats.estimated_mrr)"></p>
+                <span class="text-xs text-slate-500 font-semibold">Faol obunalar bo'yicha</span>
+            </div>
+            <div class="card rounded-2xl p-5 border-l-4 border-l-blue-500">
+                <p class="text-[11px] font-extrabold text-slate-400 uppercase">Bazadagi O'quvchilar</p>
+                <p class="text-3xl font-black mt-1 text-indigo-600" x-text="stats.total_students">0</p>
+                <span class="text-xs text-slate-500 font-semibold">5 xonali PIN berilgan</span>
             </div>
             <div class="card rounded-2xl p-5 border-l-4 border-l-amber-500">
-                <p class="text-xs font-bold text-slate-500 uppercase">Yaratilgan Imtihonlar</p>
-                <p class="text-3xl font-extrabold mt-1 text-emerald-600" x-text="stats.total_exams">0</p>
-                <span class="text-xs text-slate-500">DTM / Rash / Standart</span>
+                <p class="text-[11px] font-extrabold text-slate-400 uppercase">Yaratilgan Testlar</p>
+                <p class="text-3xl font-black mt-1 text-amber-600" x-text="stats.total_exams">0</p>
+                <span class="text-xs text-slate-500 font-semibold">DTM / Rash / Standart</span>
             </div>
             <div class="card rounded-2xl p-5 border-l-4 border-l-purple-500">
-                <p class="text-xs font-bold text-slate-500 uppercase">Tekshirilgan Testlar</p>
-                <p class="text-3xl font-extrabold mt-1 text-amber-600" x-text="stats.total_submissions">0</p>
-                <span class="text-xs text-slate-500">Speed-Pad 6s + Rentgen</span>
+                <p class="text-[11px] font-extrabold text-slate-400 uppercase">Tekshirilgan Ishlar</p>
+                <p class="text-3xl font-black mt-1 text-purple-600" x-text="stats.total_submissions">0</p>
+                <span class="text-xs text-slate-500 font-semibold">Speed-Pad 6s + Rentgen</span>
             </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            <!-- Yangi Markaz Qo'shish Formasi -->
-            <div class="card rounded-3xl p-6 h-fit">
-                <h3 class="text-lg font-extrabold text-slate-900 mb-1">➕ Yangi O'quv Markaz Qo'shish</h3>
-                <p class="text-xs text-slate-500 mb-5">Mijozdan to'lov olgach, 10 soniyada akkaunt ochib berasiz.</p>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <!-- Chap ustun: Yangi Markaz Qo'shish -->
+            <div class="lg:col-span-4 card rounded-3xl p-6 h-fit">
+                <h3 class="text-base font-extrabold text-slate-900 mb-1">➕ Yangi Markaz / Ustoz Qo'shish</h3>
+                <p class="text-xs text-slate-500 mb-5">Mijozdan to'lov olgach, 10 soniyada shaxsiy kabinet ochib bering.
+                </p>
 
                 <form @submit.prevent="createCenter()" class="space-y-3.5">
                     <div>
                         <label class="text-xs font-bold text-slate-700">Markaz yoki Ustoz F.I.Sh *</label>
-                        <input type="text" x-model="newCenter.name" placeholder="Masalan: Denov Grand Ta'lim" required
-                            class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                        <input type="text" x-model="newCenter.name" placeholder="Masalan: Oltinsoy Grand Ta'lim"
+                            required
+                            class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div>
                             <label class="text-xs font-bold text-slate-700">Telefon raqami</label>
                             <input type="text" x-model="newCenter.phone" placeholder="+99890..."
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                         </div>
                         <div>
                             <label class="text-xs font-bold text-slate-700">Ustoz Telegram ID</label>
                             <input type="text" x-model="newCenter.owner_telegram_id" placeholder="Masalan: 65432198"
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                         </div>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div>
                             <label class="text-xs font-bold text-slate-700">Login *</label>
                             <input type="text" x-model="newCenter.login" placeholder="grand_talim" required
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                         </div>
                         <div>
                             <label class="text-xs font-bold text-slate-700">Parol *</label>
                             <input type="text" x-model="newCenter.password" placeholder="123456" required
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                         </div>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div>
                             <label class="text-xs font-bold text-slate-700">Tarif</label>
                             <select x-model="newCenter.plan_type"
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-medium">
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-extrabold">
                                 <option value="trial">Sinov (Trial)</option>
                                 <option value="pro">Repetitor PRO (150k)</option>
                                 <option value="enterprise">Markaz MAX (350k)</option>
                             </select>
                         </div>
                         <div>
-                            <label class="text-xs font-bold text-slate-700">Obuna muddati (Kun)</label>
-                            <input type="number" x-model="newCenter.days"
-                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm">
+                            <label class="text-xs font-bold text-slate-700">Obuna (Kun)</label>
+                            <input type="number" x-model.number="newCenter.days"
+                                class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
                         </div>
                     </div>
                     <button type="submit"
-                        class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-md shadow-indigo-600/20">
-                        Markazni Saqlash va Yoqish
+                        class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm transition shadow-md shadow-indigo-600/20">
+                        🚀 Markazni Saqlash va Yoqish
                     </button>
                 </form>
             </div>
 
-            <!-- Markazlar Ro'yxati -->
-            <div class="lg:col-span-2 card rounded-3xl p-6">
-                <div class="flex items-center justify-between mb-5">
+            <!-- O'ng ustun: Markazlar Jadvali, Qidiruv, Bulk Actions va Pagination -->
+            <div class="lg:col-span-8 card rounded-3xl p-6 space-y-4">
+                <div class="flex items-center justify-between flex-wrap gap-3">
                     <div>
-                        <h3 class="text-lg font-extrabold text-slate-900">🏢 Ulangan O'quv Markazlar va Repetitorlar
+                        <h3 class="text-base font-extrabold text-slate-900">
+                            🏢 Ulangan O'quv Markazlar va Ustozlar (<span x-text="filteredCenters.length"></span>)
                         </h3>
-                        <p class="text-xs text-slate-500">Obunani +30 kunga uzaytirish yoki vaqtincha to'xtatish</p>
+                        <p class="text-xs text-slate-500">Tahrirlash, Cascade o'chirish, obuna uzaytirish va ichki
+                            nazorat</p>
                     </div>
-                    <button @click="loadOverview()"
-                        class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">🔄
-                        Yangilash</button>
+                    <div class="flex items-center gap-2">
+                        <select x-model.number="pageSize" @change="currentPage = 1"
+                            class="px-2.5 py-2 rounded-xl bg-slate-100 text-xs font-extrabold text-slate-700">
+                            <option :value="10">10 ta / sahifa</option>
+                            <option :value="25">25 ta / sahifa</option>
+                            <option :value="50">50 ta / sahifa</option>
+                        </select>
+                        <button @click="loadOverview()"
+                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold">
+                            🔄 Yangilash
+                        </button>
+                    </div>
                 </div>
 
+                <!-- Qidiruv va Filtrlar -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    <input type="text" x-model="searchQuery" @input="currentPage = 1"
+                        placeholder="🔍 Markaz nomi, login, tel yoki TG ID..."
+                        class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:border-indigo-500">
+                    <select x-model="planFilter" @change="currentPage = 1"
+                        class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-extrabold text-slate-700">
+                        <option value="ALL">💎 Barcha tariflar</option>
+                        <option value="trial">Sinov (Trial)</option>
+                        <option value="pro">Repetitor PRO</option>
+                        <option value="enterprise">Markaz MAX</option>
+                    </select>
+                    <select x-model="statusFilter" @change="currentPage = 1"
+                        class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-extrabold text-slate-700">
+                        <option value="ALL">⚡ Barcha holatlar</option>
+                        <option value="active">✅ Faol obunalar</option>
+                        <option value="expired">⏳ Obunasi tugagan / To'xtagan</option>
+                        <option value="blocked">🔒 Bloklanganlar</option>
+                    </select>
+                </div>
+
+                <!-- OMMAVIY AMALLAR PANELI (BULK ACTIONS BAR) -->
+                <div
+                    class="p-3 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-between flex-wrap gap-2">
+                    <label class="flex items-center gap-2 text-xs font-extrabold text-slate-700 cursor-pointer">
+                        <input type="checkbox" :checked="isAllFilteredSelected()" @change="toggleSelectAll()"
+                            class="w-4 h-4 rounded text-indigo-600">
+                        <span>Barchasini belgilash (<span x-text="selectedCenterIds.length"></span>)</span>
+                    </label>
+                    <div x-show="selectedCenterIds.length > 0" class="flex items-center flex-wrap gap-1.5">
+                        <button @click="bulkAction('extend', 30)"
+                            class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                            +30 kun qo'shish
+                        </button>
+                        <button @click="bulkAction('activate', 0)"
+                            class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">
+                            🔓 Yoqish
+                        </button>
+                        <button @click="bulkAction('block', 0)"
+                            class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold">
+                            🔒 Bloklash
+                        </button>
+                        <button @click="bulkDeleteCenters()"
+                            class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold">
+                            🗑️ Cascade O'chirish (<span x-text="selectedCenterIds.length"></span>)
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Jadval -->
                 <div class="overflow-x-auto">
                     <table class="w-full text-left border-collapse text-sm">
                         <thead>
-                            <tr class="border-b border-slate-200 text-xs text-slate-500 uppercase">
-                                <th class="pb-3">Markaz / Login</th>
+                            <tr class="border-b border-slate-200 text-[11px] text-slate-400 font-extrabold uppercase">
+                                <th class="pb-3 w-8"></th>
+                                <th class="pb-3">Markaz / Login / Tarif</th>
                                 <th class="pb-3">Telegram ID</th>
-                                <th class="pb-3">O'quvchi / Test</th>
-                                <th class="pb-3">Obuna holati</th>
-                                <th class="pb-3 text-right">Boshqaruv</th>
+                                <th class="pb-3">Faollik (Baza)</th>
+                                <th class="pb-3">Obuna Holati</th>
+                                <th class="pb-3 text-right">Amallar (CRUD)</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
-                            <template x-for="c in centers" :key="c.id">
-                                <tr class="hover:bg-slate-50/80">
+                            <template x-for="c in paginatedCenters" :key="c.id">
+                                <tr class="hover:bg-slate-50/90 transition"
+                                    :class="selectedCenterIds.includes(c.id) ? 'bg-indigo-50/40' : ''">
+                                    <td class="py-3.5 pr-2">
+                                        <input type="checkbox" :value="c.id" x-model="selectedCenterIds"
+                                            class="w-4 h-4 rounded text-indigo-600">
+                                    </td>
                                     <td class="py-3.5">
-                                        <p class="font-extrabold text-slate-900" x-text="c.name"></p>
-                                        <p class="text-xs text-slate-500">Login: <span
-                                                class="text-indigo-600 font-mono font-bold" x-text="c.login"></span> |
-                                            <span x-text="c.phone"></span>
+                                        <div class="flex items-center gap-2">
+                                            <p class="font-extrabold text-slate-900" x-text="c.name"></p>
+                                            <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase"
+                                                :class="c.plan_type === 'enterprise' ? 'bg-purple-100 text-purple-800' : (c.plan_type === 'pro' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-700')"
+                                                x-text="c.plan_type"></span>
+                                        </div>
+                                        <p class="text-xs text-slate-500 mt-0.5">
+                                            Login: <span class="text-indigo-600 font-mono font-bold"
+                                                x-text="c.login"></span>
+                                            • <span x-text="c.phone"></span>
                                         </p>
                                     </td>
                                     <td class="py-3.5">
                                         <span
-                                            class="font-mono text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold"
+                                            class="font-mono text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold"
                                             x-text="c.owner_telegram_id || 'Bog\'lanmagan'"></span>
                                     </td>
                                     <td class="py-3.5 text-xs">
-                                        <span class="text-emerald-600 font-extrabold" x-text="c.students_count"></span>
-                                        o'quvchi /
-                                        <span class="text-indigo-600 font-extrabold" x-text="c.exams_count"></span> test
+                                        <div class="font-bold text-slate-700">
+                                            <span class="text-emerald-600 font-extrabold"
+                                                x-text="c.students_count"></span> bola •
+                                            <span class="text-indigo-600 font-extrabold" x-text="c.exams_count"></span>
+                                            test
+                                        </div>
+                                        <button @click="inspectCenter(c.id)"
+                                            class="text-[11px] font-extrabold text-indigo-600 hover:underline mt-0.5">
+                                            👁️ Ichini ko'rish (<span x-text="c.submissions_count"></span> natija)
+                                        </button>
                                     </td>
                                     <td class="py-3.5">
-                                        <span class="px-2.5 py-1 rounded-full text-xs font-bold"
+                                        <span class="px-2.5 py-1 rounded-full text-xs font-extrabold inline-block"
                                             :class="c.has_valid_subscription ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'"
-                                            x-text="c.has_valid_subscription ? 'Faol (' + c.subscription_until + ')' : 'To\'xtagan'"></span>
+                                            x-text="c.has_valid_subscription ? 'Faol (' + c.subscription_until + ')' : (c.is_active ? 'Muddati tugagan' : 'Bloklangan')"></span>
                                     </td>
-                                    <td class="py-3.5 text-right space-x-1.5">
-                                        <button @click="extendSub(c.id, 30)"
-                                            class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition">
-                                            +30 kun
-                                        </button>
-                                        <button @click="toggleCenter(c.id, !c.is_active)"
-                                            class="px-3 py-1.5 rounded-lg text-xs font-bold transition"
-                                            :class="c.is_active ? 'bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100' : 'bg-indigo-600 text-white'"
-                                            x-text="c.is_active ? 'Bloklash' : 'Yoqish'">
-                                        </button>
+                                    <td class="py-3.5 text-right">
+                                        <div class="inline-flex items-center gap-1">
+                                            <button @click="extendSub(c.id, 30)" title="+30 kun obuna qo'shish"
+                                                class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                                                +30k
+                                            </button>
+                                            <button @click="openEditModal(c)" title="Tahrirlash"
+                                                class="p-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs">
+                                                ✏️
+                                            </button>
+                                            <button @click="toggleCenter(c.id, !c.is_active)"
+                                                :title="c.is_active ? 'Bloklash' : 'Faollashtirish'"
+                                                class="p-1.5 rounded-xl border text-xs transition"
+                                                :class="c.is_active ? 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-amber-50' : 'bg-indigo-600 text-white border-indigo-600'">
+                                                <span x-text="c.is_active ? '🔒' : '🔓'"></span>
+                                            </button>
+                                            <button @click="deleteSingleCenter(c)" title="Cascade O'chirish"
+                                                class="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs">
+                                                🗑️
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
                             </template>
                         </tbody>
                     </table>
                 </div>
+
+                <!-- PAGINATION -->
+                <div x-show="totalPages > 1"
+                    class="flex items-center justify-between pt-3 border-t border-slate-200 text-xs font-extrabold">
+                    <button @click="if(currentPage > 1) currentPage--" :disabled="currentPage <= 1"
+                        class="px-3.5 py-2 rounded-xl border border-slate-300 disabled:opacity-40 bg-white">
+                        ← Oldingi
+                    </button>
+                    <span class="text-slate-600">
+                        Sahifa <b class="text-indigo-600" x-text="currentPage"></b> / <span x-text="totalPages"></span>
+                    </span>
+                    <button @click="if(currentPage < totalPages) currentPage++" :disabled="currentPage >= totalPages"
+                        class="px-3.5 py-2 rounded-xl border border-slate-300 disabled:opacity-40 bg-white">
+                        Keyingi →
+                    </button>
+                </div>
             </div>
         </div>
     </main>
+
+    <!-- ==================== MODAL 1: MARKAZNI TAHRIRLASH (EDIT MODAL) ==================== -->
+    <div x-show="editingCenter" x-cloak
+        class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 border border-slate-200 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-base text-slate-900">✏️ Markaz Ma'lumotlarini Tahrirlash</h3>
+                <button @click="editingCenter = null" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+            <div class="space-y-3" x-show="editingCenter">
+                <div>
+                    <label class="text-xs font-bold text-slate-600">Markaz / Ustoz nomi *</label>
+                    <input type="text" x-model="editingCenter.name"
+                        class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Login *</label>
+                        <input type="text" x-model="editingCenter.login"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Yangi Parol (ixtiyoriy)</label>
+                        <input type="text" x-model="editingCenter.new_password" placeholder="O'zgartirish uchun yozing"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-semibold">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Telefon raqami</label>
+                        <input type="text" x-model="editingCenter.phone"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Ustoz Telegram ID</label>
+                        <input type="text" x-model="editingCenter.owner_telegram_id"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-mono font-semibold">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Tarif rejasi</label>
+                        <select x-model="editingCenter.plan_type"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-extrabold">
+                            <option value="trial">Sinov (Trial)</option>
+                            <option value="pro">Repetitor PRO</option>
+                            <option value="enterprise">Markaz MAX</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-600">Obuna tugash sanasi</label>
+                        <input type="date" x-model="editingCenter.subscription_until"
+                            class="w-full mt-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold">
+                    </div>
+                </div>
+                <label class="flex items-center gap-2 text-xs font-extrabold text-slate-700 pt-1 cursor-pointer">
+                    <input type="checkbox" x-model="editingCenter.is_active" class="w-4 h-4 rounded text-indigo-600">
+                    <span>Markaz akkaunti faol (Bloklanmagan)</span>
+                </label>
+                <div class="flex gap-2 pt-3">
+                    <button @click="editingCenter = null"
+                        class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-xs">Bekor
+                        qilish</button>
+                    <button @click="saveEditedCenter()"
+                        class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs">💾
+                        O'zgarishlarni Saqlash</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 2: MARKAZ ICHINI KO'RISH (INSPECT MODAL) ==================== -->
+    <div x-show="inspectedData" x-cloak
+        class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+            class="bg-white rounded-3xl max-w-2xl w-full p-6 space-y-4 border border-slate-200 shadow-2xl max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                    <span
+                        class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">Ichki
+                        Nazorat</span>
+                    <h3 class="font-extrabold text-base text-slate-900 mt-0.5" x-text="inspectedData?.center?.name">
+                    </h3>
+                </div>
+                <button @click="inspectedData = null"
+                    class="text-slate-400 hover:text-slate-700 font-bold text-lg">✕</button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto pr-1 flex-1">
+                <!-- O'quvchilar -->
+                <div class="space-y-2">
+                    <h4 class="text-xs font-extrabold text-slate-500 uppercase">
+                        👨‍🎓 O'quvchilar (<span x-text="inspectedData?.students?.length || 0"></span>)
+                    </h4>
+                    <div class="space-y-1.5 max-h-72 overflow-y-auto">
+                        <template x-for="s in (inspectedData?.students || [])" :key="s.id">
+                            <div
+                                class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+                                <div>
+                                    <p class="font-bold text-slate-900" x-text="s.full_name"></p>
+                                    <span class="text-[11px] text-slate-500" x-text="s.group_name"></span>
+                                </div>
+                                <span class="font-mono font-extrabold text-indigo-600"
+                                    x-text="'PIN: ' + s.unique_pin"></span>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+
+                <!-- Imtihonlar -->
+                <div class="space-y-2">
+                    <h4 class="text-xs font-extrabold text-slate-500 uppercase">
+                        📝 Testlar (<span x-text="inspectedData?.exams?.length || 0"></span>)
+                    </h4>
+                    <div class="space-y-1.5 max-h-72 overflow-y-auto">
+                        <template x-for="ex in (inspectedData?.exams || [])" :key="ex.id">
+                            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                                <p class="font-bold text-slate-900" x-text="ex.title"></p>
+                                <p class="text-[11px] text-slate-500">
+                                    Fan: <b x-text="ex.subject"></b> • <span class="uppercase"
+                                        x-text="ex.scoring_type"></span> • <span
+                                        x-text="ex.total_questions + ' savol'"></span>
+                                </p>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <script>
         function superAdminApp() {
             return {
                 isAuthenticated: false,
                 errorMsg: '',
+                toast: { show: false, message: '', type: 'success' },
                 loginForm: { login: 'admin', password: '' },
-                stats: { total_centers: 0, active_centers: 0, total_students: 0, total_exams: 0, total_submissions: 0 },
+                stats: { total_centers: 0, active_centers: 0, total_students: 0, total_exams: 0, total_submissions: 0, estimated_mrr: 0 },
                 centers: [],
                 newCenter: { name: '', phone: '+998', login: '', password: '', owner_telegram_id: '', plan_type: 'pro', days: 30 },
 
+                // Filter, Search, Pagination & Bulk
+                searchQuery: '',
+                planFilter: 'ALL',
+                statusFilter: 'ALL',
+                currentPage: 1,
+                pageSize: 10,
+                selectedCenterIds: [],
+
+                // Modals
+                editingCenter: null,
+                inspectedData: null,
+
+                get filteredCenters() {
+                    const q = this.searchQuery.trim().toLowerCase();
+                    return this.centers.filter(c => {
+                        const matchPlan = this.planFilter === 'ALL' || c.plan_type === this.planFilter;
+                        let matchStatus = true;
+                        if (this.statusFilter === 'active') matchStatus = c.has_valid_subscription;
+                        else if (this.statusFilter === 'expired') matchStatus = !c.has_valid_subscription;
+                        else if (this.statusFilter === 'blocked') matchStatus = !c.is_active;
+
+                        const matchSearch = !q ||
+                            c.name.toLowerCase().includes(q) ||
+                            c.login.toLowerCase().includes(q) ||
+                            (c.phone && c.phone.toLowerCase().includes(q)) ||
+                            (c.owner_telegram_id && String(c.owner_telegram_id).includes(q));
+
+                        return matchPlan && matchStatus && matchSearch;
+                    });
+                },
+
+                get totalPages() {
+                    return Math.max(1, Math.ceil(this.filteredCenters.length / this.pageSize));
+                },
+
+                get paginatedCenters() {
+                    const start = (this.currentPage - 1) * this.pageSize;
+                    return this.filteredCenters.slice(start, start + this.pageSize);
+                },
+
+                notify(message, type = 'success') {
+                    this.toast = { show: true, message, type };
+                    setTimeout(() => { this.toast.show = false; }, 3200);
+                },
+
+                formatMoney(val) {
+                    return Number(val || 0).toLocaleString('uz-UZ') + " so'm";
+                },
+
                 async init() { await this.loadOverview(); },
+
                 async login() {
                     this.errorMsg = '';
                     const formData = new FormData();
@@ -262,6 +573,7 @@
                     if (res.ok) { await this.loadOverview(); }
                     else { const err = await res.json(); this.errorMsg = err.detail || 'Xatolik yuz berdi'; }
                 },
+
                 async loadOverview() {
                     const res = await fetch('/api/admin/overview');
                     if (res.ok) {
@@ -269,8 +581,11 @@
                         this.stats = data.stats;
                         this.centers = data.centers;
                         this.isAuthenticated = true;
-                    } else { this.isAuthenticated = false; }
+                    } else {
+                        this.isAuthenticated = false;
+                    }
                 },
+
                 async createCenter() {
                     const res = await fetch('/api/admin/centers', {
                         method: 'POST',
@@ -280,28 +595,146 @@
                     if (res.ok) {
                         this.newCenter = { name: '', phone: '+998', login: '', password: '', owner_telegram_id: '', plan_type: 'pro', days: 30 };
                         await this.loadOverview();
-                        alert('Yangi o\'quv markaz muvaffaqiyatli qo\'shildi!');
+                        this.notify("Yangi o'quv markaz muvaffaqiyatli qo'shildi!");
                     } else {
                         const err = await res.json();
-                        alert(err.detail || 'Xatolik');
+                        this.notify(err.detail || 'Xatolik', 'error');
                     }
                 },
+
+                openEditModal(c) {
+                    this.editingCenter = {
+                        id: c.id,
+                        name: c.name,
+                        login: c.login,
+                        new_password: '',
+                        phone: c.phone === '-' ? '' : c.phone,
+                        owner_telegram_id: c.owner_telegram_id || '',
+                        plan_type: c.plan_type || 'pro',
+                        subscription_until: c.subscription_until !== 'Cheksiz' ? c.subscription_until : '',
+                        is_active: c.is_active
+                    };
+                },
+
+                async saveEditedCenter() {
+                    if (!this.editingCenter) return;
+                    const res = await fetch(`/api/admin/centers/${this.editingCenter.id}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(this.editingCenter)
+                    });
+                    if (res.ok) {
+                        this.editingCenter = null;
+                        this.notify("Markaz ma'lumotlari saqlandi!");
+                        await this.loadOverview();
+                    } else {
+                        const err = await res.json();
+                        this.notify(err.detail || 'Xatolik', 'error');
+                    }
+                },
+
+                async inspectCenter(centerId) {
+                    const res = await fetch(`/api/admin/centers/${centerId}/details`);
+                    if (res.ok) {
+                        this.inspectedData = await res.json();
+                    }
+                },
+
                 async extendSub(id, days) {
                     await fetch(`/api/admin/centers/${id}/subscription`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ add_days: days })
                     });
+                    this.notify(`Obuna +${days} kunga uzaytirildi!`);
                     await this.loadOverview();
                 },
+
                 async toggleCenter(id, state) {
                     await fetch(`/api/admin/centers/${id}/subscription`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ add_days: 0, toggle_active: state })
                     });
+                    this.notify(state ? "Markaz faollashtirildi" : "Markaz bloklandi");
                     await this.loadOverview();
                 },
+
+                async deleteSingleCenter(c) {
+                    if (!confirm(`DIQQAT! "${c.name}" markazini va unga tegishli BARCHA (${c.students_count} ta o'quvchi, ${c.exams_count} ta test va natijalarni) butunlay o'chirib tashlamoqchimisiz?`)) return;
+                    const res = await fetch(`/api/admin/centers/${c.id}`, { method: 'DELETE' });
+                    if (res.ok) {
+                        this.selectedCenterIds = this.selectedCenterIds.filter(id => id !== c.id);
+                        this.notify("Markaz barcha ma'lumotlari bilan Cascade o'chirildi!");
+                        await this.loadOverview();
+                    }
+                },
+
+                isAllFilteredSelected() {
+                    if (!this.filteredCenters.length) return false;
+                    return this.filteredCenters.every(c => this.selectedCenterIds.includes(c.id));
+                },
+
+                toggleSelectAll() {
+                    if (this.isAllFilteredSelected()) {
+                        const fIds = this.filteredCenters.map(c => c.id);
+                        this.selectedCenterIds = this.selectedCenterIds.filter(id => !fIds.includes(id));
+                    } else {
+                        const set = new Set(this.selectedCenterIds);
+                        this.filteredCenters.forEach(c => set.add(c.id));
+                        this.selectedCenterIds = Array.from(set);
+                    }
+                },
+
+                async bulkAction(action, add_days = 30) {
+                    if (!this.selectedCenterIds.length) return;
+                    const res = await fetch('/api/admin/centers/bulk-action', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            center_ids: this.selectedCenterIds,
+                            action,
+                            add_days
+                        })
+                    });
+                    if (res.ok) {
+                        this.selectedCenterIds = [];
+                        this.notify("Ommaviy amal bajarildi!");
+                        await this.loadOverview();
+                    }
+                },
+
+                async bulkDeleteCenters() {
+                    if (!this.selectedCenterIds.length) return;
+                    if (!confirm(`DIQQAT! Belgilangan ${this.selectedCenterIds.length} ta markazni barcha o'quvchi va testlari bilan birga butunlay o'chirasizmi?`)) return;
+                    const res = await fetch('/api/admin/centers/bulk-delete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ center_ids: this.selectedCenterIds })
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        this.selectedCenterIds = [];
+                        this.notify(`${data.deleted_count} ta markaz butunlay o'chirildi!`);
+                        await this.loadOverview();
+                    }
+                },
+
+                exportCentersCSV() {
+                    if (!this.centers.length) return;
+                    let csv = "\uFEFFID,Markaz Nomi,Login,Telefon,Telegram ID,Tarif,O'quvchilar,Testlar,Obuna Tugashi,Holati\n";
+                    this.centers.forEach(c => {
+                        csv += `${c.id},"${c.name}","${c.login}","${c.phone}","${c.owner_telegram_id || ''}","${c.plan_type}",${c.students_count},${c.exams_count},"${c.subscription_until}","${c.has_valid_subscription ? 'Faol' : 'Noaniq/Tugagan'}"\n`;
+                    });
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `ZehnPro_Markazlar_${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    this.notify("Markazlar ro'yxati (CSV) yuklab olindi!");
+                },
+
                 async logout() {
                     await fetch('/api/auth/logout');
                     this.isAuthenticated = false;

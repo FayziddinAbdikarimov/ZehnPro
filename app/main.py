@@ -1,7 +1,11 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+
 from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -76,9 +80,13 @@ async def lifespan(app: FastAPI):
 
     bot_task = None
     if bot_module.is_valid_bot_token(settings.BOT_TOKEN):
-        bot_module.bot_instance = Bot(token=settings.BOT_TOKEN)
+        bot_module.bot_instance = Bot(
+            token=settings.BOT_TOKEN,
+            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        )
         bot_module.dp_instance = Dispatcher()
         bot_module.dp_instance.include_router(bot_module.bot_router)
+        await bot_module.bot_instance.delete_webhook(drop_pending_updates=True)
         bot_task = asyncio.create_task(
             bot_module.dp_instance.start_polling(bot_module.bot_instance)
         )
@@ -97,8 +105,6 @@ app = FastAPI(
     description=settings.PROJECT_SLOGAN,
     lifespan=lifespan,
 )
-
-import os
 
 os.makedirs("app/web/static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="app/web/static"), name="static")
@@ -122,10 +128,12 @@ async def superadmin_page(request: Request):
 async def teacher_webapp_page(request: Request):
     return templates.TemplateResponse(request=request, name="webapp.html")
 
+
 @app.get("/health")
 async def health_check():
     return {
         "project": settings.PROJECT_NAME,
         "slogan": settings.PROJECT_SLOGAN,
-        "status": "awake", "service": "ZehnPro"
+        "status": "awake",
+        "service": "ZehnPro",
     }

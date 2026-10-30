@@ -1,7 +1,7 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_active_center
@@ -16,6 +16,42 @@ from app.services.grading_engine import GradingEngine
 from app.services.pdf_generator import PDFGenerator
 
 router = APIRouter(prefix="/api/teacher", tags=["Teacher & Speed-Pad"])
+
+
+async def _recalculate_exam_submissions(exam: Exam, db: AsyncSession) -> None:
+    """Imtihon kaliti yoki baholash turi o'zgarganda barcha natijalarni avto qayta hisoblaydi."""
+    sub_res = await db.execute(select(Submission).where(Submission.exam_id == exam.id))
+    submissions = sub_res.scalars().all()
+    if not submissions:
+        return
+
+    for sub in submissions:
+        eval_result = GradingEngine.evaluate_submission(
+            answer_key=exam.answer_key,
+            student_answers=sub.student_answers or {},
+            scoring_type=exam.scoring_type,
+            total_questions=exam.total_questions,
+        )
+        sub.correct_count = eval_result["correct_count"]
+        sub.wrong_count = eval_result["wrong_count"]
+        sub.score = eval_result["score"]
+        sub.percentage = eval_result["percentage"]
+        sub.topic_analysis = eval_result["topic_analysis"]
+
+    if exam.scoring_type == "rash":
+        rash_input = [
+            {"submission_id": s.id, "answers": s.student_answers or {}} for s in submissions
+        ]
+        updated_scores = GradingEngine.recalculate_rash_scores(
+            answer_key=exam.answer_key,
+            all_submissions_answers=rash_input,
+            total_questions=exam.total_questions,
+        )
+        for s in submissions:
+            if s.id in updated_scores:
+                s.score = updated_scores[s.id]
+
+    await db.commit()
 
 
 @router.get("/dashboard-data")
@@ -56,7 +92,9 @@ async def get_teacher_dashboard(
             "id": center.id,
             "name": center.name,
             "plan_type": center.plan_type.upper(),
-            "subscription_until": center.subscription_until.strftime("%d.%m.%Y") if center.subscription_until else "Cheksiz",
+            "subscription_until": center.subscription_until.strftime("%d.%m.%Y")
+            if center.subscription_until
+            else "Cheksiz",
         },
         "students": [
             {
@@ -82,6 +120,9 @@ async def get_teacher_dashboard(
             for ex in exams
         ],
     }
+
+
+# ==================== STUDENT CRUD & BULK ACTIONS ====================
 
 
 @router.post("/students")
@@ -121,6 +162,148 @@ async def add_student(
     }
 
 
+@router.post("/students/bulk-import")
+async def bulk_import_students(
+    names_text: str = Body(..., embed=True),
+    group_name: str = Body("Asosiy guruh", embed=True),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ro'yxat orqali bir vaqtda o'nlab o'quvchilarni 1-klikda qo'shish."""
+    raw_lines = [line.strip() for line in names_text.splitlines() if line.strip()]
+    if not raw_lines:
+        raise HTTPException(status_code=400, detail="Ro'yxat bo'sh")
+
+    clean_group = group_name.strip() or "Asosiy guruh"
+    added_count = 0
+
+    for line in raw_lines:
+        # Agar boshida "1. Aliyev Vali" kabi tartib raqami bo'lsa tozalaymiz
+        clean_name = line.lstrip("0123456789.-) ").strip()
+        if not clean_name:
+            continue
+
+        while True:
+            pin = generate_student_pin()
+            exists = await db.execute(select(Student).where(Student.unique_pin == pin))
+            if not exists.scalar_one_or_none():
+                break
+
+        student = Student(
+            center_id=center.id,
+            unique_pin=pin,
+            full_name=clean_name,
+            group_name=clean_group,
+        )
+        db.add(student)
+        added_count += 1
+
+    await db.commit()
+    return {"status": "ok", "added_count": added_count}
+
+
+@router.put("/students/{student_id}")
+async def update_student(
+    student_id: int,
+    full_name: str = Body(...),
+    group_name: str = Body(...),
+    unlink_parent: bool = Body(False),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """O'quvchi ma'lumotlarini tahrirlash."""
+    res = await db.execute(
+        select(Student).where(Student.id == student_id, Student.center_id == center.id)
+    )
+    student = res.scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
+
+    if not full_name.strip():
+        raise HTTPException(status_code=400, detail="F.I.Sh bo'sh bo'lishi mumkin emas")
+
+    student.full_name = full_name.strip()
+    student.group_name = group_name.strip() or "Asosiy guruh"
+    if unlink_parent:
+        student.parent_telegram_id = None
+
+    await db.commit()
+    return {"status": "ok"}
+
+
+@router.delete("/students/{student_id}")
+async def delete_student(
+    student_id: int,
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """O'quvchini va uning barcha imtihon natijalarini Cascade usulida o'chirish."""
+    res = await db.execute(
+        select(Student).where(Student.id == student_id, Student.center_id == center.id)
+    )
+    student = res.scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
+
+    await db.execute(delete(Submission).where(Submission.student_id == student.id))
+    await db.delete(student)
+    await db.commit()
+    return {"status": "ok"}
+
+
+@router.post("/students/bulk-delete")
+async def bulk_delete_students(
+    student_ids: List[int] = Body(..., embed=True),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tanlangan o'quvchilarni va ularning natijalarini ommaviy (Cascade) o'chirish."""
+    if not student_ids:
+        raise HTTPException(status_code=400, detail="O'quvchilar tanlanmagan")
+
+    res = await db.execute(
+        select(Student.id).where(
+            Student.id.in_(student_ids), Student.center_id == center.id
+        )
+    )
+    valid_ids = list(res.scalars().all())
+    if not valid_ids:
+        raise HTTPException(status_code=404, detail="O'quvchilar topilmadi")
+
+    await db.execute(delete(Submission).where(Submission.student_id.in_(valid_ids)))
+    await db.execute(delete(Student).where(Student.id.in_(valid_ids)))
+    await db.commit()
+    return {"status": "ok", "deleted_count": len(valid_ids)}
+
+
+@router.post("/students/bulk-group")
+async def bulk_move_students_group(
+    student_ids: List[int] = Body(...),
+    target_group: str = Body(...),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tanlangan o'quvchilarni bittada yangi guruhga o'tkazish."""
+    clean_group = target_group.strip()
+    if not student_ids or not clean_group:
+        raise HTTPException(status_code=400, detail="Ma'lumotlar to'liq emas")
+
+    res = await db.execute(
+        select(Student).where(
+            Student.id.in_(student_ids), Student.center_id == center.id
+        )
+    )
+    students = res.scalars().all()
+    for st in students:
+        st.group_name = clean_group
+
+    await db.commit()
+    return {"status": "ok", "updated_count": len(students)}
+
+
+# ==================== EXAM CRUD & AUTO-REGRADE ====================
+
+
 @router.post("/exams")
 async def create_exam(
     payload: Dict[str, Any] = Body(...),
@@ -141,8 +324,8 @@ async def create_exam(
 
     exam = Exam(
         center_id=center.id,
-        title=payload.get("title", "Blok test").strip(),
-        subject=payload.get("subject", "Matematika").strip(),
+        title=payload.get("title", "Blok test").strip() or "Blok test",
+        subject=payload.get("subject", "Matematika").strip() or "Matematika",
         total_questions=total_q,
         scoring_type=payload.get("scoring_type", "dtm"),
         answer_key=clean_keys,
@@ -151,6 +334,98 @@ async def create_exam(
     await db.commit()
     await db.refresh(exam)
     return {"status": "ok", "exam_id": exam.id}
+
+
+@router.put("/exams/{exam_id}")
+async def update_exam(
+    exam_id: int,
+    payload: Dict[str, Any] = Body(...),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Imtihon va uning kalitlarini tahrirlash hamda barcha natijalarni avto qayta hisoblash."""
+    res = await db.execute(
+        select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
+    )
+    exam = res.scalar_one_or_none()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Imtihon topilmadi")
+
+    total_q = int(payload.get("total_questions", exam.total_questions))
+    raw_keys = payload.get("answer_key", exam.answer_key)
+
+    clean_keys = {}
+    for i in range(1, total_q + 1):
+        k = str(i)
+        item = raw_keys.get(k, {})
+        clean_keys[k] = {
+            "ans": (item.get("ans") or "A").strip().upper(),
+            "topic": (item.get("topic") or "Umumiy mavzular").strip(),
+        }
+
+    exam.title = (payload.get("title") or exam.title).strip()
+    exam.subject = (payload.get("subject") or exam.subject).strip()
+    exam.scoring_type = payload.get("scoring_type") or exam.scoring_type
+    exam.total_questions = total_q
+    exam.answer_key = clean_keys
+
+    await db.commit()
+    await db.refresh(exam)
+
+    # Mavjud barcha tekshirilgan natijalarni yangi kalit bo'yicha qayta hisoblaymiz
+    await _recalculate_exam_submissions(exam, db)
+    return {"status": "ok", "exam_id": exam.id}
+
+
+@router.delete("/exams/{exam_id}")
+async def delete_exam(
+    exam_id: int,
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Imtihonni va unga tegishli barcha natijalarni Cascade o'chirish."""
+    res = await db.execute(
+        select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
+    )
+    exam = res.scalar_one_or_none()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Imtihon topilmadi")
+
+    await db.execute(delete(Submission).where(Submission.exam_id == exam.id))
+    await db.delete(exam)
+    await db.commit()
+    return {"status": "ok"}
+
+
+@router.delete("/exams/{exam_id}/submissions/{student_id}")
+async def delete_single_submission(
+    exam_id: int,
+    student_id: int,
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """O'quvchining joriy imtihondagi natijasini tozalash (qayta tekshirish yoki o'chirish uchun)."""
+    exam_res = await db.execute(
+        select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
+    )
+    exam = exam_res.scalar_one_or_none()
+    if not exam:
+        raise HTTPException(status_code=404, detail="Imtihon topilmadi")
+
+    await db.execute(
+        delete(Submission).where(
+            Submission.exam_id == exam_id, Submission.student_id == student_id
+        )
+    )
+    await db.commit()
+
+    if exam.scoring_type == "rash":
+        await _recalculate_exam_submissions(exam, db)
+
+    return {"status": "ok"}
+
+
+# ==================== SPEED-PAD & PDF ENGINE ====================
 
 
 @router.post("/speedpad/submit")
@@ -256,11 +531,9 @@ async def download_student_xray_pdf(
     tg_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Bitta o'quvchining shaxsiy QR-kodli 'Bilim Rentgeni' PDF faylini yuklab olish."""
     exam = (await db.execute(select(Exam).where(Exam.id == exam_id))).scalar_one_or_none()
     student = (await db.execute(select(Student).where(Student.id == student_id))).scalar_one_or_none()
 
-    # Izolyatsiya tekshiruvi: o'quvchi va imtihon bitta markazga tegishli bo'lishi shart
     if not exam or not student or exam.center_id != student.center_id:
         raise HTTPException(status_code=404, detail="Natija topilmadi")
 
@@ -313,7 +586,6 @@ async def download_group_ranking_pdf(
     tg_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Guruhning umumiy Reyting jadvali PDF faylini ochish / yuklab olish."""
     exam = (await db.execute(select(Exam).where(Exam.id == exam_id))).scalar_one_or_none()
     if not exam:
         raise HTTPException(status_code=404, detail="Imtihon topilmadi")
@@ -366,7 +638,6 @@ async def publish_results_to_telegram(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Barcha ulangan ota-onalarga va ustozga PDF hisobotlarni Telegram orqali yuboradi."""
     if not bot_module.bot_instance:
         return {
             "status": "warning",
