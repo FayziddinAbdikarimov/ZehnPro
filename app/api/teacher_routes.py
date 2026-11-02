@@ -1,13 +1,15 @@
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import delete, select
+from sqlalchemy import Column, Integer, String, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_active_center
 from app.bot import router as bot_module
 from app.core.database import get_db
 from app.core.security import generate_student_pin
+from app.models import Base
 from app.models.center import Center
 from app.models.exam import Exam
 from app.models.student import Student
@@ -15,7 +17,39 @@ from app.models.submission import Submission
 from app.services.grading_engine import GradingEngine
 from app.services.pdf_generator import PDFGenerator
 
-router = APIRouter(prefix="/api/teacher", tags=["Teacher & Speed-Pad"])
+router = APIRouter(prefix="/api/teacher", tags=["Teacher, Speed-Pad, Attendance & CRM"])
+
+
+# ==================== CRM MODELS (AUTO-CREATED BY SQLALCHEMY) ====================
+
+
+class StudentFinance(Base):
+    """O'quvchining oylik to'lovi va qarz hisobi jadvali."""
+    __tablename__ = "student_finances"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(Integer, primary_key=True, index=True)
+    center_id = Column(Integer, index=True, nullable=False)
+    student_id = Column(Integer, unique=True, index=True, nullable=False)
+    monthly_fee = Column(Integer, default=300000, nullable=False)
+    debt_amount = Column(Integer, default=0, nullable=False)
+    last_payment_amount = Column(Integer, default=0, nullable=False)
+    last_payment_date = Column(String(32), nullable=True)
+
+
+class AttendanceRecord(Base):
+    """O'quvchilarning kunlik davomat jadvali."""
+    __tablename__ = "attendance_records"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(Integer, primary_key=True, index=True)
+    center_id = Column(Integer, index=True, nullable=False)
+    student_id = Column(Integer, index=True, nullable=False)
+    att_date = Column(String(16), index=True, nullable=False)  # YYYY-MM-DD
+    status = Column(String(16), default="present", nullable=False)  # present | absent | late
+
+
+# ==================== HELPER FUNCTIONS ====================
 
 
 async def _recalculate_exam_submissions(exam: Exam, db: AsyncSession) -> None:
@@ -54,11 +88,38 @@ async def _recalculate_exam_submissions(exam: Exam, db: AsyncSession) -> None:
     await db.commit()
 
 
+async def _get_or_create_finance(
+    student_id: int, center_id: int, db: AsyncSession, default_fee: int = 300000
+) -> StudentFinance:
+    res = await db.execute(
+        select(StudentFinance).where(StudentFinance.student_id == student_id)
+    )
+    fin = res.scalar_one_or_none()
+    if not fin:
+        fin = StudentFinance(
+            center_id=center_id,
+            student_id=student_id,
+            monthly_fee=default_fee,
+            debt_amount=0,
+            last_payment_amount=0,
+        )
+        db.add(fin)
+        await db.commit()
+        await db.refresh(fin)
+    return fin
+
+
+# ==================== DASHBOARD DATA ====================
+
+
 @router.get("/dashboard-data")
 async def get_teacher_dashboard(
+    att_date: Optional[str] = Query(None),
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
+    target_date = (att_date or date.today().isoformat()).strip()
+
     stud_res = await db.execute(
         select(Student).where(Student.center_id == center.id).order_by(Student.full_name)
     )
@@ -74,6 +135,36 @@ async def get_teacher_dashboard(
     )
     submissions = sub_res.scalars().all()
 
+    # Moliyaviy ma'lumotlar
+    fin_res = await db.execute(
+        select(StudentFinance).where(StudentFinance.center_id == center.id)
+    )
+    fin_map: Dict[int, StudentFinance] = {
+        f.student_id: f for f in fin_res.scalars().all()
+    }
+
+    # Tanlangan sana uchun davomat
+    att_res = await db.execute(
+        select(AttendanceRecord).where(
+            AttendanceRecord.center_id == center.id,
+            AttendanceRecord.att_date == target_date,
+        )
+    )
+    att_today_map: Dict[int, str] = {
+        a.student_id: a.status for a in att_res.scalars().all()
+    }
+
+    # Umumiy davomat foizini hisoblash
+    all_att_res = await db.execute(
+        select(AttendanceRecord).where(AttendanceRecord.center_id == center.id)
+    )
+    att_stats: Dict[int, Dict[str, int]] = {}
+    for rec in all_att_res.scalars().all():
+        st_stat = att_stats.setdefault(rec.student_id, {"total": 0, "present": 0})
+        st_stat["total"] += 1
+        if rec.status in ("present", "late"):
+            st_stat["present"] += 1
+
     subs_by_exam: Dict[int, Dict[int, Any]] = {}
     for s in submissions:
         subs_by_exam.setdefault(s.exam_id, {})[s.student_id] = {
@@ -87,6 +178,39 @@ async def get_teacher_dashboard(
             "topic_analysis": s.topic_analysis,
         }
 
+    students_payload = []
+    total_debt = 0
+    debtors_count = 0
+
+    for st in students:
+        fin = fin_map.get(st.id)
+        m_fee = fin.monthly_fee if fin else 300000
+        debt = fin.debt_amount if fin else 0
+        if debt > 0:
+            total_debt += debt
+            debtors_count += 1
+
+        st_att = att_stats.get(st.id, {"total": 0, "present": 0})
+        att_rate = (
+            round((st_att["present"] / st_att["total"]) * 100)
+            if st_att["total"] > 0
+            else 100
+        )
+
+        students_payload.append({
+            "id": st.id,
+            "full_name": st.full_name,
+            "group_name": st.group_name,
+            "unique_pin": st.unique_pin,
+            "parent_linked": bool(st.parent_telegram_id),
+            "monthly_fee": m_fee,
+            "debt_amount": debt,
+            "last_payment_amount": fin.last_payment_amount if fin else 0,
+            "last_payment_date": fin.last_payment_date if fin else None,
+            "attendance_today": att_today_map.get(st.id, "present"),
+            "attendance_rate": att_rate,
+        })
+
     return {
         "center": {
             "id": center.id,
@@ -96,16 +220,13 @@ async def get_teacher_dashboard(
             if center.subscription_until
             else "Cheksiz",
         },
-        "students": [
-            {
-                "id": st.id,
-                "full_name": st.full_name,
-                "group_name": st.group_name,
-                "unique_pin": st.unique_pin,
-                "parent_linked": bool(st.parent_telegram_id),
-            }
-            for st in students
-        ],
+        "finance_summary": {
+            "total_debt": total_debt,
+            "debtors_count": debtors_count,
+            "paid_count": max(0, len(students) - debtors_count),
+        },
+        "attendance_date": target_date,
+        "students": students_payload,
         "exams": [
             {
                 "id": ex.id,
@@ -122,13 +243,313 @@ async def get_teacher_dashboard(
     }
 
 
+# ==================== ATTENDANCE (DAVOMAT) ROUTES ====================
+
+
+@router.post("/attendance/mark")
+async def mark_student_attendance(
+    student_id: int = Body(...),
+    att_date: str = Body(...),
+    status: str = Body(...),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """O'quvchining kunlik davomatini belgilash (present, absent, late)."""
+    if status not in ("present", "absent", "late"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri davomat holati")
+
+    stud = (
+        await db.execute(
+            select(Student).where(Student.id == student_id, Student.center_id == center.id)
+        )
+    ).scalar_one_or_none()
+    if not stud:
+        raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
+
+    clean_date = att_date.strip()
+    existing = (
+        await db.execute(
+            select(AttendanceRecord).where(
+                AttendanceRecord.center_id == center.id,
+                AttendanceRecord.student_id == student_id,
+                AttendanceRecord.att_date == clean_date,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        existing.status = status
+    else:
+        db.add(
+            AttendanceRecord(
+                center_id=center.id,
+                student_id=student_id,
+                att_date=clean_date,
+                status=status,
+            )
+        )
+
+    await db.commit()
+    return {"status": "ok", "student_id": student_id, "attendance": status}
+
+
+@router.post("/attendance/mark-all")
+async def mark_all_attendance(
+    att_date: str = Body(...),
+    group_name: str = Body("ALL"),
+    status: str = Body("present"),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Guruhdagi barcha o'quvchilarni 1-klikda 'Keldi' deb belgilash."""
+    q = select(Student).where(Student.center_id == center.id)
+    if group_name and group_name != "ALL":
+        q = q.where(Student.group_name == group_name)
+    students = (await db.execute(q)).scalars().all()
+
+    clean_date = att_date.strip()
+    for st in students:
+        existing = (
+            await db.execute(
+                select(AttendanceRecord).where(
+                    AttendanceRecord.center_id == center.id,
+                    AttendanceRecord.student_id == st.id,
+                    AttendanceRecord.att_date == clean_date,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            existing.status = status
+        else:
+            db.add(
+                AttendanceRecord(
+                    center_id=center.id,
+                    student_id=st.id,
+                    att_date=clean_date,
+                    status=status,
+                )
+            )
+
+    await db.commit()
+    return {"status": "ok", "updated_count": len(students)}
+
+
+@router.post("/attendance/notify-absent")
+async def notify_absent_parents(
+    att_date: str = Body(..., embed=True),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Darsga kelmagan yoki kechikkan o'quvchilarning ota-onalariga Telegram xabar yuborish."""
+    if not bot_module.bot_instance:
+        return {
+            "status": "warning",
+            "message": "Telegram BOT_TOKEN ulanmagan (Lokal rejim). Render'da xabarlar avtomatik boradi!",
+        }
+
+    clean_date = att_date.strip()
+    recs = (
+        await db.execute(
+            select(AttendanceRecord).where(
+                AttendanceRecord.center_id == center.id,
+                AttendanceRecord.att_date == clean_date,
+                AttendanceRecord.status.in_(["absent", "late"]),
+            )
+        )
+    ).scalars().all()
+
+    if not recs:
+        return {"status": "ok", "message": "Bugun dars qoldirgan o'quvchilar yo'q!"}
+
+    sent_count = 0
+    for r in recs:
+        student = (
+            await db.execute(select(Student).where(Student.id == r.student_id))
+        ).scalar_one_or_none()
+        if student and student.parent_telegram_id:
+            status_label = (
+                "❌ <b>Darsga kelmadi (Sababsiz)</b>"
+                if r.status == "absent"
+                else "⏳ <b>Sababli / Kechikdi</b>"
+            )
+            msg = (
+                f"🔔 <b>DAVOMAT BO'YICHA XABARNOMA</b>\n\n"
+                f"👨‍🎓 Farzandingiz: <b>{student.full_name}</b>\n"
+                f"👥 Guruh: <b>{student.group_name}</b>\n"
+                f"🏫 Markaz: <b>{center.name}</b>\n"
+                f"📅 Sana: <b>{clean_date}</b>\n"
+                f"📌 Holat: {status_label}\n\n"
+                f"<i>Iltimos, farzandingizning darslarga o'z vaqtida qatnashishini nazorat qiling.</i>"
+            )
+            try:
+                await bot_module.bot_instance.send_message(
+                    chat_id=student.parent_telegram_id, text=msg
+                )
+                sent_count += 1
+            except Exception:
+                pass
+
+    return {
+        "status": "ok",
+        "message": f"{sent_count} nafar ota-onaga davomat xabarnomasi yuborildi!",
+    }
+
+
+# ==================== FINANCE & DEBT (QARZLAR VA TO'LOVLAR) ROUTES ====================
+
+
+@router.post("/students/{student_id}/payment")
+async def record_student_payment(
+    student_id: int,
+    action: str = Body("pay"),  # pay | set_debt | add_debt
+    amount: int = Body(...),
+    monthly_fee: Optional[int] = Body(None),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """O'quvchidan to'lov qabul qilish yoki qarz summasini tahrirlash."""
+    student = (
+        await db.execute(
+            select(Student).where(Student.id == student_id, Student.center_id == center.id)
+        )
+    ).scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
+
+    fin = await _get_or_create_finance(student.id, center.id, db)
+
+    if monthly_fee is not None and monthly_fee >= 0:
+        fin.monthly_fee = int(monthly_fee)
+
+    clean_amount = max(0, int(amount))
+    today_str = datetime.now().strftime("%d.%m.%Y")
+
+    if action == "pay":
+        fin.debt_amount = max(0, fin.debt_amount - clean_amount)
+        fin.last_payment_amount = clean_amount
+        fin.last_payment_date = today_str
+
+        # Ota-onaga elektron to'lov kvitansiyasini yuborish
+        if student.parent_telegram_id and bot_module.bot_instance and clean_amount > 0:
+            receipt_msg = (
+                f"✅ <b>TO'LOV QABUL QILINDI (KVITANSIYA)</b>\n\n"
+                f"👨‍🎓 O'quvchi: <b>{student.full_name}</b>\n"
+                f"🏫 Markaz: <b>{center.name}</b>\n"
+                f"💵 To'langan summa: <b>{clean_amount:,} so'm</b>\n"
+                f"📅 Sana: <b>{today_str}</b>\n"
+                f"📊 Qolgan qarz: <b>{fin.debt_amount:,} so'm</b>\n\n"
+                f"<i>To'lovingiz uchun rahmat!</i>"
+            )
+            try:
+                await bot_module.bot_instance.send_message(
+                    chat_id=student.parent_telegram_id, text=receipt_msg
+                )
+            except Exception:
+                pass
+
+    elif action == "add_debt":
+        fin.debt_amount += clean_amount
+    elif action == "set_debt":
+        fin.debt_amount = clean_amount
+
+    await db.commit()
+    return {
+        "status": "ok",
+        "student_id": student.id,
+        "debt_amount": fin.debt_amount,
+        "monthly_fee": fin.monthly_fee,
+        "last_payment_amount": fin.last_payment_amount,
+        "last_payment_date": fin.last_payment_date,
+    }
+
+
+@router.post("/finance/charge-group")
+async def charge_monthly_fee_to_group(
+    group_name: str = Body("ALL", embed=True),
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Yangi oy boshlanganda guruhdagi barcha o'quvchilarga oylik to'lovni qarz sifatida yozish."""
+    q = select(Student).where(Student.center_id == center.id)
+    if group_name and group_name != "ALL":
+        q = q.where(Student.group_name == group_name)
+    students = (await db.execute(q)).scalars().all()
+
+    charged = 0
+    for st in students:
+        fin = await _get_or_create_finance(st.id, center.id, db)
+        fin.debt_amount += fin.monthly_fee
+        charged += 1
+
+    await db.commit()
+    return {
+        "status": "ok",
+        "charged_count": charged,
+        "message": f"{charged} nafar o'quvchiga yangi oy to'lovi hisoblandi!",
+    }
+
+
+@router.post("/finance/notify-debtors")
+async def notify_debtors_parents(
+    center: Center = Depends(require_active_center),
+    db: AsyncSession = Depends(get_db),
+):
+    """Qarzi bor barcha o'quvchilarning ota-onalariga Telegram orqali eslatma yuborish."""
+    if not bot_module.bot_instance:
+        return {
+            "status": "warning",
+            "message": "Telegram BOT_TOKEN ulanmagan (Lokal rejim). Render'da xabarlar avtomatik boradi!",
+        }
+
+    fins = (
+        await db.execute(
+            select(StudentFinance).where(
+                StudentFinance.center_id == center.id,
+                StudentFinance.debt_amount > 0,
+            )
+        )
+    ).scalars().all()
+
+    if not fins:
+        return {"status": "ok", "message": "Qarzdor o'quvchilar yo'q!"}
+
+    sent_count = 0
+    for f in fins:
+        student = (
+            await db.execute(select(Student).where(Student.id == f.student_id))
+        ).scalar_one_or_none()
+        if student and student.parent_telegram_id:
+            msg = (
+                f"💳 <b>O'QUV TO'LOVI BO'YICHA ESLATMA</b>\n\n"
+                f"Hurmatli ota-ona, farzandingiz <b>{student.full_name}</b> ({student.group_name}) uchun "
+                f"<b>{center.name}</b> markazida joriy to'lov qarzdorligi mavjud:\n\n"
+                f"🔴 To'lanishi kerak bo'lgan summa: <b>{f.debt_amount:,} so'm</b>\n"
+                f"📋 Oylik tarif: <b>{f.monthly_fee:,} so'm</b>\n\n"
+                f"<i>Iltimos, to'lovni o'z vaqtida amalga oshirishingizni so'raymiz. Agar to'lov qilingan bo'lsa, ustozga ma'lum qiling.</i>"
+            )
+            try:
+                await bot_module.bot_instance.send_message(
+                    chat_id=student.parent_telegram_id, text=msg
+                )
+                sent_count += 1
+            except Exception:
+                pass
+
+    return {
+        "status": "ok",
+        "message": f"{sent_count} nafar qarzdor o'quvchining ota-onasiga eslatma yuborildi!",
+    }
+
+
 # ==================== STUDENT CRUD & BULK ACTIONS ====================
 
 
 @router.post("/students")
 async def add_student(
-    full_name: str = Body(..., embed=True),
-    group_name: str = Body("Asosiy guruh", embed=True),
+    full_name: str = Body(...),
+    group_name: str = Body("Asosiy guruh"),
+    monthly_fee: int = Body(300000),
+    debt_amount: int = Body(0),
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
@@ -150,6 +571,17 @@ async def add_student(
     db.add(student)
     await db.commit()
     await db.refresh(student)
+
+    fin = StudentFinance(
+        center_id=center.id,
+        student_id=student.id,
+        monthly_fee=max(0, int(monthly_fee)),
+        debt_amount=max(0, int(debt_amount)),
+        last_payment_amount=0,
+    )
+    db.add(fin)
+    await db.commit()
+
     return {
         "status": "ok",
         "student": {
@@ -158,27 +590,29 @@ async def add_student(
             "group_name": student.group_name,
             "unique_pin": student.unique_pin,
             "parent_linked": False,
+            "monthly_fee": fin.monthly_fee,
+            "debt_amount": fin.debt_amount,
         },
     }
 
 
 @router.post("/students/bulk-import")
 async def bulk_import_students(
-    names_text: str = Body(..., embed=True),
-    group_name: str = Body("Asosiy guruh", embed=True),
+    names_text: str = Body(...),
+    group_name: str = Body("Asosiy guruh"),
+    monthly_fee: int = Body(300000),
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Ro'yxat orqali bir vaqtda o'nlab o'quvchilarni 1-klikda qo'shish."""
     raw_lines = [line.strip() for line in names_text.splitlines() if line.strip()]
     if not raw_lines:
         raise HTTPException(status_code=400, detail="Ro'yxat bo'sh")
 
     clean_group = group_name.strip() or "Asosiy guruh"
+    clean_fee = max(0, int(monthly_fee))
     added_count = 0
 
     for line in raw_lines:
-        # Agar boshida "1. Aliyev Vali" kabi tartib raqami bo'lsa tozalaymiz
         clean_name = line.lstrip("0123456789.-) ").strip()
         if not clean_name:
             continue
@@ -196,6 +630,17 @@ async def bulk_import_students(
             group_name=clean_group,
         )
         db.add(student)
+        await db.flush()
+
+        db.add(
+            StudentFinance(
+                center_id=center.id,
+                student_id=student.id,
+                monthly_fee=clean_fee,
+                debt_amount=0,
+                last_payment_amount=0,
+            )
+        )
         added_count += 1
 
     await db.commit()
@@ -207,11 +652,12 @@ async def update_student(
     student_id: int,
     full_name: str = Body(...),
     group_name: str = Body(...),
+    monthly_fee: Optional[int] = Body(None),
+    debt_amount: Optional[int] = Body(None),
     unlink_parent: bool = Body(False),
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """O'quvchi ma'lumotlarini tahrirlash."""
     res = await db.execute(
         select(Student).where(Student.id == student_id, Student.center_id == center.id)
     )
@@ -227,6 +673,12 @@ async def update_student(
     if unlink_parent:
         student.parent_telegram_id = None
 
+    fin = await _get_or_create_finance(student.id, center.id, db)
+    if monthly_fee is not None:
+        fin.monthly_fee = max(0, int(monthly_fee))
+    if debt_amount is not None:
+        fin.debt_amount = max(0, int(debt_amount))
+
     await db.commit()
     return {"status": "ok"}
 
@@ -237,7 +689,6 @@ async def delete_student(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """O'quvchini va uning barcha imtihon natijalarini Cascade usulida o'chirish."""
     res = await db.execute(
         select(Student).where(Student.id == student_id, Student.center_id == center.id)
     )
@@ -246,6 +697,8 @@ async def delete_student(
         raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
 
     await db.execute(delete(Submission).where(Submission.student_id == student.id))
+    await db.execute(delete(StudentFinance).where(StudentFinance.student_id == student.id))
+    await db.execute(delete(AttendanceRecord).where(AttendanceRecord.student_id == student.id))
     await db.delete(student)
     await db.commit()
     return {"status": "ok"}
@@ -257,7 +710,6 @@ async def bulk_delete_students(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Tanlangan o'quvchilarni va ularning natijalarini ommaviy (Cascade) o'chirish."""
     if not student_ids:
         raise HTTPException(status_code=400, detail="O'quvchilar tanlanmagan")
 
@@ -271,6 +723,8 @@ async def bulk_delete_students(
         raise HTTPException(status_code=404, detail="O'quvchilar topilmadi")
 
     await db.execute(delete(Submission).where(Submission.student_id.in_(valid_ids)))
+    await db.execute(delete(StudentFinance).where(StudentFinance.student_id.in_(valid_ids)))
+    await db.execute(delete(AttendanceRecord).where(AttendanceRecord.student_id.in_(valid_ids)))
     await db.execute(delete(Student).where(Student.id.in_(valid_ids)))
     await db.commit()
     return {"status": "ok", "deleted_count": len(valid_ids)}
@@ -283,7 +737,6 @@ async def bulk_move_students_group(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Tanlangan o'quvchilarni bittada yangi guruhga o'tkazish."""
     clean_group = target_group.strip()
     if not student_ids or not clean_group:
         raise HTTPException(status_code=400, detail="Ma'lumotlar to'liq emas")
@@ -343,7 +796,6 @@ async def update_exam(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Imtihon va uning kalitlarini tahrirlash hamda barcha natijalarni avto qayta hisoblash."""
     res = await db.execute(
         select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
     )
@@ -372,7 +824,6 @@ async def update_exam(
     await db.commit()
     await db.refresh(exam)
 
-    # Mavjud barcha tekshirilgan natijalarni yangi kalit bo'yicha qayta hisoblaymiz
     await _recalculate_exam_submissions(exam, db)
     return {"status": "ok", "exam_id": exam.id}
 
@@ -383,7 +834,6 @@ async def delete_exam(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """Imtihonni va unga tegishli barcha natijalarni Cascade o'chirish."""
     res = await db.execute(
         select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
     )
@@ -404,7 +854,6 @@ async def delete_single_submission(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
-    """O'quvchining joriy imtihondagi natijasini tozalash (qayta tekshirish yoki o'chirish uchun)."""
     exam_res = await db.execute(
         select(Exam).where(Exam.id == exam_id, Exam.center_id == center.id)
     )

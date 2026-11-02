@@ -1,13 +1,16 @@
 import os
 
 os.environ["TESTING"] = "1"
+os.environ.setdefault("SECRET_KEY", "test_super_secret_key_2026")
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./zehnpro.db")
+os.environ.setdefault("BOT_TOKEN", "123456:test_token")
 
 from fastapi.testclient import TestClient
 from app.main import app
 
 
 def test_public_landing_and_health():
-    """1. Проверка главной страницы (/) и эндпоинта /health."""
+    """1. Bosh sahifa (/) va /health tekshiruvi."""
     with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200
@@ -19,12 +22,11 @@ def test_public_landing_and_health():
 
 
 def test_multi_tenancy_isolation_and_crud():
-    """2. Проверка изоляции данных между учителями (Multi-tenancy), Speed-Pad и Cascade Delete."""
+    """2. Ustozlar o'rtasida ma'lumotlar izolyatsiyasi, Speed-Pad va Cascade Delete."""
     with TestClient(app) as client:
         headers_t1 = {"X-Telegram-Id": "777001", "X-Telegram-Name": "Ustoz Bir"}
         headers_t2 = {"X-Telegram-Id": "777002", "X-Telegram-Name": "Ustoz Ikki"}
 
-        # Учитель 1 создаёт ученика и тест
         st1_res = client.post(
             "/api/teacher/students",
             json={"full_name": "Ustoz1 Bolasi", "group_name": "G1"},
@@ -47,12 +49,10 @@ def test_multi_tenancy_isolation_and_crud():
         assert ex1_res.status_code == 200
         ex1_id = ex1_res.json()["exam_id"]
 
-        # Учитель 2 не должен видеть учеников Учителя 1
         dash_t2 = client.get("/api/teacher/dashboard-data", headers=headers_t2).json()
         t2_student_names = [s["full_name"] for s in dash_t2["students"]]
         assert "Ustoz1 Bolasi" not in t2_student_names
 
-        # Проверка через Speed-Pad (Учитель 1)
         sub_res = client.post(
             "/api/teacher/speedpad/submit",
             json={
@@ -65,19 +65,65 @@ def test_multi_tenancy_isolation_and_crud():
         assert sub_res.status_code == 200
         assert sub_res.json()["submission"]["correct_count"] == 4
 
-        # Учитель 2 получает 403 при попытке скачать чужой PDF
         forbidden_pdf = client.get(
             f"/api/teacher/exams/{ex1_id}/student/{st1_id}/pdf?tg_id=777002"
         )
         assert forbidden_pdf.status_code == 403
 
-        # Cascade Delete ученика
         del_res = client.delete(f"/api/teacher/students/{st1_id}", headers=headers_t1)
         assert del_res.status_code == 200
 
 
+def test_attendance_and_debt_crm():
+    """3. Davomat (Keldi/Kelmadi) va Qarzlar/To'lovlar hisobini tekshirish."""
+    with TestClient(app) as client:
+        headers = {"X-Telegram-Id": "777009", "X-Telegram-Name": "CRM Ustoz"}
+
+        st_res = client.post(
+            "/api/teacher/students",
+            json={
+                "full_name": "Qarzdor Talaba",
+                "group_name": "DTM-1",
+                "monthly_fee": 350000,
+                "debt_amount": 350000,
+            },
+            headers=headers,
+        )
+        assert st_res.status_code == 200
+        st_id = st_res.json()["student"]["id"]
+
+        # 1. Davomatni 'absent' (Kelmadi) qilib belgilash
+        att_res = client.post(
+            "/api/teacher/attendance/mark",
+            json={"student_id": st_id, "att_date": "2026-10-30", "status": "absent"},
+            headers=headers,
+        )
+        assert att_res.status_code == 200
+        assert att_res.json()["attendance"] == "absent"
+
+        # 2. 200,000 so'm to'lov qabul qilish (qarz 150,000 qolishi kerak)
+        pay_res = client.post(
+            f"/api/teacher/students/{st_id}/payment",
+            json={"action": "pay", "amount": 200000, "monthly_fee": 350000},
+            headers=headers,
+        )
+        assert pay_res.status_code == 200
+        assert pay_res.json()["debt_amount"] == 150000
+
+        # 3. Dashboardda qarz va davomat to'g'ri chiqishini tekshirish
+        dash = client.get(
+            "/api/teacher/dashboard-data?att_date=2026-10-30", headers=headers
+        ).json()
+        assert dash["finance_summary"]["total_debt"] >= 150000
+        st_row = next(s for s in dash["students"] if s["id"] == st_id)
+        assert st_row["attendance_today"] == "absent"
+        assert st_row["debt_amount"] == 150000
+
+        client.delete(f"/api/teacher/students/{st_id}", headers=headers)
+
+
 def test_superadmin_profile_update_keeps_bot_tg_id():
-    """3. Проверка смены пароля SuperAdmin с сохранением привязки Telegram ID бота."""
+    """4. SuperAdmin parol va loginni yangilaganda bot TG ID uzilib qolmasligini tekshiradi."""
     with TestClient(app) as client:
         login_res = client.post(
             "/api/auth/login", json={"login": "admin", "password": "admin123"}
@@ -109,7 +155,6 @@ def test_superadmin_profile_update_keeps_bot_tg_id():
         )
         assert good_login.status_code == 200
 
-        # Возвращаем стандартный пароль после теста
         client.put(
             "/api/auth/admin-profile",
             json={
