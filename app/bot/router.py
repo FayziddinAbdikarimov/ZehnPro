@@ -47,20 +47,23 @@ def is_valid_bot_token(token: Optional[str]) -> bool:
 
 
 def get_webapp_url(
-    user_id: Optional[int] = None, full_name: Optional[str] = None
+    user_id: Optional[int] = None,
+    full_name: Optional[str] = None,
+    path: str = "/webapp",
 ) -> str:
-    """Mini App manziliga ustozning Telegram ID va ismini biriktirib qaytaradi."""
-    base_url = (
+    """Mini App (/webapp) yoki Markaz Portali (/center) manzilini qaytaradi."""
+    raw_base = (
         getattr(settings, "WEBAPP_URL", None)
         or os.getenv("WEBAPP_URL")
         or "https://zehnpro.onrender.com/webapp"
     ).strip()
+    domain_root = raw_base.split("/webapp")[0].rstrip("/")
+    target_url = f"{domain_root}{path}"
     if user_id:
-        sep = "&" if "?" in base_url else "?"
+        sep = "&" if "?" in target_url else "?"
         safe_name = quote((full_name or "Ustoz").strip())
-        return f"{base_url}{sep}tg_id={user_id}&tg_name={safe_name}"
-    return base_url
-
+        return f"{target_url}{sep}tg_id={user_id}&tg_name={safe_name}"
+    return target_url
 
 async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
     ids = set(_runtime_admin_ids)
@@ -133,13 +136,17 @@ def get_main_reply_keyboard(
     full_name: Optional[str] = None,
     ask_phone: bool = False,
 ) -> ReplyKeyboardMarkup:
-    """Yagona pastki menyu (ustozning shaxsiy kabinet ssilkasi bilan)."""
+    """Yagona pastki menyu: Ustoz Skaneri va O'quv Markaz Boshqaruvi alohida tugmalarda."""
     rows = [
         [
             KeyboardButton(
-                text="📱 Ustoz Kabineti (Mini App)",
-                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name)),
-            )
+                text="👨‍🏫 Ustoz Skaneri (Speed-Pad)",
+                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name, "/webapp")),
+            ),
+            KeyboardButton(
+                text="🏢 Markaz Portali (Moliya)",
+                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name, "/center")),
+            ),
         ]
     ]
     if ask_phone:
@@ -168,7 +175,6 @@ def get_main_reply_keyboard(
         resize_keyboard=True,
         input_field_placeholder="Menyudan tanlang yoki 5 xonali PIN kiriting...",
     )
-
 
 async def send_latest_student_pdf(
     chat_id: int, student: Student, db: AsyncSession
