@@ -2,6 +2,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+from urllib.parse import quote
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -45,13 +46,23 @@ def is_valid_bot_token(token: Optional[str]) -> bool:
     return len(clean) > 20 and ":" in clean and not clean.startswith("123456")
 
 
-def get_webapp_url() -> str:
-    url = getattr(settings, "WEBAPP_URL", None) or os.getenv("WEBAPP_URL") or "https://zehnpro.onrender.com/webapp"
-    return url.strip()
+def get_webapp_url(
+    user_id: Optional[int] = None, full_name: Optional[str] = None
+) -> str:
+    """Mini App manziliga ustozning Telegram ID va ismini biriktirib qaytaradi."""
+    base_url = (
+        getattr(settings, "WEBAPP_URL", None)
+        or os.getenv("WEBAPP_URL")
+        or "https://zehnpro.onrender.com/webapp"
+    ).strip()
+    if user_id:
+        sep = "&" if "?" in base_url else "?"
+        safe_name = quote((full_name or "Ustoz").strip())
+        return f"{base_url}{sep}tg_id={user_id}&tg_name={safe_name}"
+    return base_url
 
 
 async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
-    """Xabarnoma yuboriladigan SuperAdmin Telegram ID'larini bazadan va xotiradan oladi."""
     ids = set(_runtime_admin_ids)
 
     env_admin = getattr(settings, "ADMIN_TELEGRAM_ID", None) or os.getenv("ADMIN_TELEGRAM_ID")
@@ -100,7 +111,9 @@ def get_admin_manage_keyboard(center_id: int, tg_id: int) -> InlineKeyboardMarku
     )
 
 
-async def notify_superadmins(text: str, db: AsyncSession, reply_markup: Optional[InlineKeyboardMarkup] = None):
+async def notify_superadmins(
+    text: str, db: AsyncSession, reply_markup: Optional[InlineKeyboardMarkup] = None
+):
     if not bot_instance:
         return
     admin_ids = await get_admin_chat_ids(db)
@@ -115,12 +128,17 @@ async def notify_superadmins(text: str, db: AsyncSession, reply_markup: Optional
             logger.warning(f"Adminga ({adm_id}) xabar yuborishda xatolik: {e}")
 
 
-def get_main_reply_keyboard(ask_phone: bool = False) -> ReplyKeyboardMarkup:
+def get_main_reply_keyboard(
+    user_id: Optional[int] = None,
+    full_name: Optional[str] = None,
+    ask_phone: bool = False,
+) -> ReplyKeyboardMarkup:
+    """Yagona pastki menyu (ustozning shaxsiy kabinet ssilkasi bilan)."""
     rows = [
         [
             KeyboardButton(
                 text="📱 Ustoz Kabineti (Mini App)",
-                web_app=WebAppInfo(url=get_webapp_url()),
+                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name)),
             )
         ]
     ]
@@ -149,26 +167,6 @@ def get_main_reply_keyboard(ask_phone: bool = False) -> ReplyKeyboardMarkup:
         keyboard=rows,
         resize_keyboard=True,
         input_field_placeholder="Menyudan tanlang yoki 5 xonali PIN kiriting...",
-    )
-
-
-def get_welcome_inline_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🚀 Ustoz Mini App'ni Ochish",
-                    web_app=WebAppInfo(url=get_webapp_url()),
-                )
-            ],
-            [
-                InlineKeyboardButton(text="💎 Mening obunam va Tariflar", callback_data="menu_sub"),
-                InlineKeyboardButton(text="ℹ️ Kimlar uchun?", callback_data="menu_about"),
-            ],
-            [
-                InlineKeyboardButton(text="👨‍👩‍👧 Ota-ona sifatida ulanish", callback_data="menu_parent"),
-            ],
-        ]
     )
 
 
@@ -245,6 +243,9 @@ async def send_latest_student_pdf(
 
 
 async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
+    tg_id = message.from_user.id
+    full_name = message.from_user.full_name
+
     async with AsyncSessionLocal() as db:
         res = await db.execute(select(Student).where(Student.unique_pin == pin_code))
         student = res.scalar_one_or_none()
@@ -253,11 +254,11 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
             await message.answer(
                 "❌ <b>Bunday PIN-kodli o'quvchi topilmadi!</b>\n\n"
                 "Iltimos, ustozingiz bergan 5 xonali PIN-kodni tekshirib qayta yuboring (Masalan: <code>10001</code>).",
-                reply_markup=get_main_reply_keyboard(),
+                reply_markup=get_main_reply_keyboard(tg_id, full_name),
             )
             return
 
-        student.parent_telegram_id = message.from_user.id
+        student.parent_telegram_id = tg_id
         await db.commit()
 
         center = (
@@ -270,10 +271,10 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
             f"👥 Guruh: <b>{student.group_name}</b>\n"
             f"🏫 O'quv markazi / Ustoz: <b>{center.name if center else 'ZehnPro'}</b>\n\n"
             f"🔔 Endi ustoz har safar yangi test tekshirganda, farzandingizning <b>QR-kodli 'Bilim Rentgeni' PDF tahlilnomasi</b> shu yerga avtomatik yuboriladi!",
-            reply_markup=get_main_reply_keyboard(),
+            reply_markup=get_main_reply_keyboard(tg_id, full_name),
         )
 
-        sent = await send_latest_student_pdf(message.from_user.id, student, db)
+        sent = await send_latest_student_pdf(tg_id, student, db)
         if not sent:
             await message.answer(
                 "ℹ️ <i>Hozircha farzandingiz ishtirok etgan test natijalari kiritilmagan. Ustoz testni tekshirishi bilan natija shu yerga keladi!</i>"
@@ -282,7 +283,6 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
 
 @bot_router.message(Command("admin"))
 async def cmd_bind_superadmin(message: Message):
-    """SuperAdmin Telegram hisobini bazadagi joriy parol orqali bog'lash: /admin <parol>"""
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
         await message.answer(
@@ -354,19 +354,22 @@ async def cmd_start(message: Message):
         f"{role_badge}\n\n"
         f"🎯 <b>Platforma kimlar uchun va vazifasi nima?</b>\n"
         f"• <b>👨‍🏫 O'qituvchi va Repetitorlar:</b> Testlarni <b>Speed-Pad 6s</b> orqali 6 soniyada tekshirish, DTM (3.1/2.1) va <b>Rash modeli</b>da hisoblash.\n"
-        f"• <b>🏢 O'quv Markazlari:</b> Guruh reytinglari va har bir o'quvchiga <b>QR-kodli PDF Sertifikat</b> chiqarish.\n"
+        f"• <b>🏢 O'quv Markazlari:</b> Kunlik davomat, qarzlar hisobi (CRM) va har bir o'quvchiga <b>QR-kodli PDF Sertifikat</b> chiqarish.\n"
         f"• <b>👨‍👩‍👧 Ota-onalar:</b> 5 xonali PIN-kod orqali farzandning qaysi mavzularda oqsayotganini jonli kuzatib borish.\n\n"
-        f"👇 <i>Quyidagi menyudan o'zingizga kerakli bo'limni tanlang:</i>"
+        f"👇 <i>Pastdagi menyudan o'zingizga kerakli bo'limni tanlang:</i>"
     )
 
-    await message.answer(text, reply_markup=get_main_reply_keyboard(ask_phone=need_phone))
     await message.answer(
-        "⚡ <b>Tezkor boshqaruv paneli:</b>",
-        reply_markup=get_welcome_inline_keyboard(),
+        text,
+        reply_markup=get_main_reply_keyboard(
+            user_id=tg_id, full_name=full_name, ask_phone=need_phone
+        ),
     )
 
 
 async def _send_about_info(message: Message):
+    tg_id = message.from_user.id
+    full_name = message.from_user.full_name
     text = (
         "🚀 <b>ZEHNPRO — ZAMONAVIY TA'LIM DIAGNOSTIKASI</b>\n\n"
         "Ko'pchilik repetitor va o'quv markazlarda test olingandan so'ng o'quvchiga faqat <i>«30 tadan 18 ta topding»</i> deyiladi. Lekin bola <b>aynan qaysi mavzularda</b> xato qilgani tahlil qilinmaydi.\n\n"
@@ -376,12 +379,13 @@ async def _send_about_info(message: Message):
         "• Tizim avtomatik tarzda <b>DTM (3.1 / 2.1)</b>, <b>Rash Modeli</b> yoki <b>Standart</b> usulda ballarni va o'rinlarni hisoblaydi.\n"
         "• 30–40 nafar o'quvchini ro'yxatdan 1-klikda (Bulk Import) qo'sha olasiz.\n\n"
         "2️⃣ <b>O'QUV MARKAZLARI UCHUN:</b>\n"
-        "• Har bir imtihondan so'ng markazingiz nomi tushirilgan rasmiy <b>Reyting PDF</b> va har bir o'quvchi uchun <b>QR-kodli 'Bilim Rentgeni' PDF</b> tahlilnomasi tayyorlanadi.\n\n"
+        "• Kunlik yo'qlama (Davomat), oylik to'lov va qarzlar nazorati hamda <b>QR-kodli 'Bilim Rentgeni' PDF</b> tahlilnomasi.\n\n"
         "3️⃣ <b>OTA-ONALAR UCHUN:</b>\n"
-        "• Ota-ona farzandining 5 xonali PIN-kodini botga 1 marta kiritadi.\n"
-        "• Farzandi qaysi mavzuni 🟢 <b>A'lo</b>, 🟡 <b>O'rtacha</b> yoki 🔴 <b>Qoniqarsiz (Qizil hudud)</b> o'zlashtirganini PDF hisobotda ko'rib boradi."
+        "• Ota-ona farzandining 5 xonali PIN-kodini botga 1 marta kiritadi va barcha test hamda davomat ma'lumotlarini oladi."
     )
-    await message.answer(text, reply_markup=get_welcome_inline_keyboard())
+    await message.answer(
+        text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
+    )
 
 
 @bot_router.message(F.text == "ℹ️ ZehnPro haqida")
@@ -458,16 +462,10 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="📱 Ustoz Kabinetini Ochish",
-                        web_app=WebAppInfo(url=get_webapp_url()),
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
                         text="💳 Obunani uzaytirish / Admin bilan bog'lanish",
                         callback_data="request_paid_sub",
                     )
-                ],
+                ]
             ]
         )
     else:
@@ -495,12 +493,12 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
 
     pricing_block = (
         "\n💎 <b>ZEHNPRO OBUNA TARIFLARI:</b>\n\n"
-        "1️⃣ <b>🎁 SINOV (TRIAL) — BEPUL (7 kun)</b>\n"
+        "1️⃣ <b>🎁 SINOV (TRIAL) — BEPUL (7 kun, 25 o'quvchigacha)</b>\n"
         "• Tizimni to'liq sinab ko'rish, Speed-Pad 6s va QR-kodli PDF generatsiya.\n\n"
-        "2️⃣ <b>🚀 REPETITOR PRO — 150,000 so'm / oy</b>\n"
-        "• Shaxsiy kabinet, cheksiz imtihonlar, DTM va Rash modeli, Ota-onalarga Telegram orqali 1-klikda PDF yuborish.\n\n"
-        "3️⃣ <b>🏢 O'QUV MARKAZ MAX — 350,000 so'm / oy</b>\n"
-        "• Katta o'quv markazlari uchun: cheksiz guruhlar, ommaviy (Bulk) boshqaruv, Excel/PDF eksport va 24/7 texnik yordam."
+        "2️⃣ <b>🚀 REPETITOR PRO — 150,000 so'm / oy (200 o'quvchigacha)</b>\n"
+        "• Shaxsiy kabinet, cheksiz imtihonlar, davomat va qarzlar CRM, Ota-onalarga Telegram orqali PDF yuborish.\n\n"
+        "3️⃣ <b>🏢 O'QUV MARKAZ MAX — 350,000 so'm / oy (Cheksiz)</b>\n"
+        "• Katta o'quv markazlari uchun: fan o'qituvchilarini (Sub-Teachers) qo'shish, ommaviy (Bulk) boshqaruv va 24/7 yordam."
     )
 
     await target_msg.answer(cabinet_block + pricing_block, reply_markup=kb)
@@ -578,7 +576,9 @@ async def cb_activate_trial(call: CallbackQuery):
         await call.message.answer(
             "🎉 <b>Tabriklaymiz! Sizga 7 kunlik bepul PRO Sinov kabineti ochildi!</b>\n\n"
             "📞 <i>Sizga texnik yordam ko'rsatishimiz va obuna bo'yicha bog'lanishimiz uchun pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing:</i>",
-            reply_markup=get_main_reply_keyboard(ask_phone=True),
+            reply_markup=get_main_reply_keyboard(
+                user_id=user_id, full_name=full_name, ask_phone=True
+            ),
         )
         await _send_subscription_info(user_id, full_name, call.message)
 
@@ -644,8 +644,10 @@ async def msg_contact_received(message: Message):
 
     await message.answer(
         f"✅ <b>Rahmat! Telefon raqamingiz ({phone}) tasdiqlandi.</b>\n"
-        f"Endi <b>«📱 Ustoz Kabineti (Mini App)»</b> tugmasini bosib ishlashni boshlashingiz mumkin!",
-        reply_markup=get_main_reply_keyboard(ask_phone=False),
+        f"Endi pastdagi <b>«📱 Ustoz Kabineti (Mini App)»</b> tugmasini bosib ishlashni boshlashingiz mumkin!",
+        reply_markup=get_main_reply_keyboard(
+            user_id=user.id, full_name=user.full_name, ask_phone=False
+        ),
     )
 
 
@@ -682,7 +684,9 @@ async def cb_request_paid_sub(call: CallbackQuery):
         await call.message.answer(
             "✅ <b>Obuna bo'yicha so'rovingiz SuperAdminga yuborildi!</b>\n\n"
             "📞 Adminimiz tez orada siz bilan bog'lanadi. Agar telefon raqamingizni hali yubormagan bo'lsangiz, pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing.",
-            reply_markup=get_main_reply_keyboard(ask_phone=True),
+            reply_markup=get_main_reply_keyboard(
+                user_id=user.id, full_name=user.full_name, ask_phone=True
+            ),
         )
 
 
@@ -756,6 +760,8 @@ async def cb_admin_quick_toggle(call: CallbackQuery):
 
 
 async def _send_parent_guide(message: Message):
+    tg_id = message.from_user.id
+    full_name = message.from_user.full_name
     text = (
         "👨‍👩‍👧 <b>OTA-ONALAR UCHUN ULANISH YO'RIQNOMASI:</b>\n\n"
         "Farzandingizning har bir test natijasi va <b>«Bilim Rentgeni» PDF</b> tahlilnomasini olib turish juda oson:\n\n"
@@ -763,7 +769,9 @@ async def _send_parent_guide(message: Message):
         "2️⃣ O'sha <b>5 xonali raqamni</b> (masalan: <code>10001</code>) xuddi shu chatga yozib yuboring.\n\n"
         "✅ <i>Bot sizni darhol farzandingiz profiliga ulaydi va barcha natijalarni PDF shaklida yuborib turadi!</i>"
     )
-    await message.answer(text, reply_markup=get_main_reply_keyboard())
+    await message.answer(
+        text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
+    )
 
 
 @bot_router.message(F.text == "👨‍👩‍👧 Ota-ona ulanishi")
@@ -781,6 +789,7 @@ async def cb_parent_guide(call: CallbackQuery):
 @bot_router.message(F.text == "📊 Farzandim natijasi")
 async def msg_my_child_results(message: Message):
     tg_id = message.from_user.id
+    full_name = message.from_user.full_name
     async with AsyncSessionLocal() as db:
         students = (
             await db.execute(select(Student).where(Student.parent_telegram_id == tg_id))
@@ -790,7 +799,7 @@ async def msg_my_child_results(message: Message):
             await message.answer(
                 "ℹ️ <b>Siz hali hech qaysi o'quvchiga ulanmagansiz!</b>\n\n"
                 "Farzandingiz ustozidan <b>5 xonali PIN-kodni</b> olib, shu yerga yozib yuboring (Masalan: <code>10001</code>).",
-                reply_markup=get_main_reply_keyboard(),
+                reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name),
             )
             return
 
@@ -817,6 +826,8 @@ async def msg_pin_code_handler(message: Message):
 @bot_router.message()
 async def fallback_handler(message: Message):
     await message.answer(
-        "👇 Quyidagi menyudan kerakli bo'limni tanlang yoki farzandingizning <b>5 xonali PIN-kodini</b> yuboring:",
-        reply_markup=get_main_reply_keyboard(),
+        "👇 Pastdagi menyudan kerakli bo'limni tanlang yoki farzandingizning <b>5 xonali PIN-kodini</b> yuboring:",
+        reply_markup=get_main_reply_keyboard(
+            user_id=message.from_user.id, full_name=message.from_user.full_name
+        ),
     )

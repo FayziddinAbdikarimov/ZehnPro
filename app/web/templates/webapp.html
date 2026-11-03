@@ -950,15 +950,35 @@
                     setTimeout(() => { this.toast.show = false; }, 3200);
                 },
 
+                getActiveTgId() {
+                    const urlParams = new URLSearchParams(window.location.search);
+                    const urlTgId = urlParams.get('tg_id');
+                    const urlTgName = urlParams.get('tg_name');
+                    if (urlTgId && /^\d+$/.test(urlTgId)) {
+                        localStorage.setItem('zp_tg_id', urlTgId);
+                        if (urlTgName) localStorage.setItem('zp_tg_name', urlTgName);
+                    }
+                    const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+                    if (tgUser && tgUser.id) {
+                        const fullName = `${tgUser.first_name || ''} ${tgUser.last_name || ''}`.trim();
+                        localStorage.setItem('zp_tg_id', String(tgUser.id));
+                        if (fullName) localStorage.setItem('zp_tg_name', fullName);
+                        return String(tgUser.id);
+                    }
+                    return urlTgId || localStorage.getItem('zp_tg_id') || null;
+                },
+
                 getRequestHeaders() {
                     const headers = { 'Content-Type': 'application/json' };
-                    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) {
+                    const activeTgId = this.getActiveTgId();
+                    if (window.Telegram?.WebApp?.initData) {
                         headers['X-Telegram-Init-Data'] = window.Telegram.WebApp.initData;
-                        const user = window.Telegram.WebApp.initDataUnsafe?.user;
-                        if (user && user.id) {
-                            headers['X-Telegram-Id'] = String(user.id);
-                            headers['X-Telegram-Name'] = `${user.first_name || ''} ${user.last_name || ''}`.trim();
-                        }
+                    }
+                    if (activeTgId) {
+                        headers['X-Telegram-Id'] = String(activeTgId);
+                        const savedName = localStorage.getItem('zp_tg_name') || 'Ustoz';
+                        // HTTP header xavfsizligi uchun faqat ASCII belgilarni yuboramiz
+                        headers['X-Telegram-Name'] = savedName.replace(/[^\x20-\x7E]/g, '') || 'Ustoz';
                     } else {
                         headers['X-Demo-Mode'] = 'true';
                     }
@@ -968,7 +988,7 @@
                 getPdfUrl(studentId) {
                     if (!this.selectedExamId || !studentId) return '#';
                     let url = `/api/teacher/exams/${this.selectedExamId}/student/${studentId}/pdf`;
-                    const uid = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+                    const uid = this.getActiveTgId();
                     if (uid) url += `?tg_id=${uid}`;
                     return url;
                 },
@@ -976,7 +996,7 @@
                 getRankingPdfUrl() {
                     if (!this.selectedExamId) return '#';
                     let url = `/api/teacher/exams/${this.selectedExamId}/ranking-pdf`;
-                    const uid = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+                    const uid = this.getActiveTgId();
                     if (uid) url += `?tg_id=${uid}`;
                     return url;
                 },
