@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.auth_routes import _verify_pwd, get_or_create_superadmin_record
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.security import get_password_hash
+from app.core.security import create_tg_signature, get_password_hash
 from app.models.center import Center
 from app.models.exam import Exam
 from app.models.student import Student
@@ -51,19 +51,21 @@ def get_webapp_url(
     full_name: Optional[str] = None,
     path: str = "/webapp",
 ) -> str:
-    """Mini App (/webapp) yoki Markaz Portali (/center) manzilini qaytaradi."""
+    """Kriptografik imzolangan (HMAC-SHA256) Mini App / Markaz Portali manzilini qaytaradi."""
     raw_base = (
         getattr(settings, "WEBAPP_URL", None)
         or os.getenv("WEBAPP_URL")
-        or "https://zehnpro.onrender.com/webapp"
+        or f"{settings.PUBLIC_BASE_URL}/webapp"
     ).strip()
     domain_root = raw_base.split("/webapp")[0].rstrip("/")
     target_url = f"{domain_root}{path}"
     if user_id:
         sep = "&" if "?" in target_url else "?"
+        sig = create_tg_signature(user_id)
         safe_name = quote((full_name or "Ustoz").strip())
-        return f"{target_url}{sep}tg_id={user_id}&tg_name={safe_name}"
+        return f"{target_url}{sep}tg_id={user_id}&tg_sig={sig}&tg_name={safe_name}"
     return target_url
+
 
 async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
     ids = set(_runtime_admin_ids)
@@ -77,12 +79,6 @@ async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
     ).scalar_one_or_none()
     if admin_rec and admin_rec.owner_telegram_id:
         ids.add(int(admin_rec.owner_telegram_id))
-
-    demo_center = (
-        await db.execute(select(Center).where(Center.login == "demo"))
-    ).scalar_one_or_none()
-    if demo_center and demo_center.owner_telegram_id:
-        ids.add(int(demo_center.owner_telegram_id))
 
     return list(ids)
 
@@ -136,7 +132,6 @@ def get_main_reply_keyboard(
     full_name: Optional[str] = None,
     ask_phone: bool = False,
 ) -> ReplyKeyboardMarkup:
-    """Yagona pastki menyu: Ustoz Skaneri va O'quv Markaz Boshqaruvi alohida tugmalarda."""
     rows = [
         [
             KeyboardButton(
@@ -176,6 +171,7 @@ def get_main_reply_keyboard(
         input_field_placeholder="Menyudan tanlang yoki 5 xonali PIN kiriting...",
     )
 
+
 async def send_latest_student_pdf(
     chat_id: int, student: Student, db: AsyncSession
 ) -> bool:
@@ -213,7 +209,7 @@ async def send_latest_student_pdf(
     )
 
     pdf_bytes = PDFGenerator.generate_student_xray_pdf(
-        center_name=center.name if center else "ZehnPro Markazi",
+        center_name=center.name if center else settings.PROJECT_NAME,
         exam_title=exam.title,
         subject=exam.subject,
         scoring_type=exam.scoring_type,
@@ -232,7 +228,7 @@ async def send_latest_student_pdf(
     caption = (
         f"📊 <b>BILIM RENTGENI — RASMIY NATIJA</b>\n\n"
         f"👨‍🎓 O'quvchi: <b>{student.full_name}</b>\n"
-        f"🏫 Markaz: <b>{center.name if center else 'ZehnPro'}</b>\n"
+        f"🏫 Markaz: <b>{center.name if center else settings.PROJECT_NAME}</b>\n"
         f"📝 Imtihon: <b>{exam.title} ({exam.subject})</b>\n"
         f"✅ To'g'ri javoblar: <b>{sub.correct_count} / {exam.total_questions}</b> ({sub.percentage}%)\n"
         f"🏆 Guruhdagi o'rni: <b>{rank}-o'rin</b> ({len(all_subs)} o'quvchi ichida)\n"
@@ -275,7 +271,7 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
             f"🎉 <b>Muvaffaqiyatli ulandingiz!</b>\n\n"
             f"👨‍🎓 Farzandingiz: <b>{student.full_name}</b>\n"
             f"👥 Guruh: <b>{student.group_name}</b>\n"
-            f"🏫 O'quv markazi / Ustoz: <b>{center.name if center else 'ZehnPro'}</b>\n\n"
+            f"🏫 O'quv markazi / Ustoz: <b>{center.name if center else settings.PROJECT_NAME}</b>\n\n"
             f"🔔 Endi ustoz har safar yangi test tekshirganda, farzandingizning <b>QR-kodli 'Bilim Rentgeni' PDF tahlilnomasi</b> shu yerga avtomatik yuboriladi!",
             reply_markup=get_main_reply_keyboard(tg_id, full_name),
         )
@@ -356,12 +352,12 @@ async def cmd_start(message: Message):
 
     text = (
         f"Assalomu alaykum, <b>{full_name}</b>! 👋\n"
-        f"<b>ZehnPro — Intellektual Diagnostika va Bilim Rentgeni</b> platformasiga xush kelibsiz!\n\n"
+        f"<b>{settings.PROJECT_NAME} — {settings.PROJECT_SLOGAN}</b> platformasiga xush kelibsiz!\n\n"
         f"{role_badge}\n\n"
-        f"🎯 <b>Platforma kimlar uchun va vazifasi nima?</b>\n"
-        f"• <b>👨‍🏫 O'qituvchi va Repetitorlar:</b> Testlarni <b>Speed-Pad 6s</b> orqali 6 soniyada tekshirish, DTM (3.1/2.1) va <b>Rash modeli</b>da hisoblash.\n"
-        f"• <b>🏢 O'quv Markazlari:</b> Kunlik davomat, qarzlar hisobi (CRM) va har bir o'quvchiga <b>QR-kodli PDF Sertifikat</b> chiqarish.\n"
-        f"• <b>👨‍👩‍👧 Ota-onalar:</b> 5 xonali PIN-kod orqali farzandning qaysi mavzularda oqsayotganini jonli kuzatib borish.\n\n"
+        f"🎯 <b>Platforma imkoniyatlari:</b>\n"
+        f"• <b>👨‍🏫 Ustoz Skaneri (Speed-Pad):</b> Testlarni 6 soniyada tekshirish, kunlik davomat va o'quvchilar qarzdorligi.\n"
+        f"• <b>🏢 Markaz Portali (Direktor):</b> Butun o'quv markazning sof foydasi, ustozlar maoshi (foiz ulushi) va global reyting.\n"
+        f"• <b>👨‍👩‍👧 Ota-onalar:</b> 5 xonali PIN-kod orqali farzand natijalarini PDF shaklda olish.\n\n"
         f"👇 <i>Pastdagi menyudan o'zingizga kerakli bo'limni tanlang:</i>"
     )
 
@@ -377,17 +373,14 @@ async def _send_about_info(message: Message):
     tg_id = message.from_user.id
     full_name = message.from_user.full_name
     text = (
-        "🚀 <b>ZEHNPRO — ZAMONAVIY TA'LIM DIAGNOSTIKASI</b>\n\n"
-        "Ko'pchilik repetitor va o'quv markazlarda test olingandan so'ng o'quvchiga faqat <i>«30 tadan 18 ta topding»</i> deyiladi. Lekin bola <b>aynan qaysi mavzularda</b> xato qilgani tahlil qilinmaydi.\n\n"
-        "🔥 <b>ZehnPro bu muammoni 3 ta yo'nalishda hal qiladi:</b>\n\n"
+        "🚀 <b>ZEHNPRO — ZAMONAVIY TA'LIM DIAGNOSTIKASI VA CRM</b>\n\n"
         "1️⃣ <b>USTOZ VA REPETITORLAR UCHUN:</b>\n"
         "• Kamera va skanerlarsiz <b>Speed-Pad 6s</b> klaviaturasi yordamida 1 ta o'quvchi varag'ini <b>6 soniyada</b> tekshirasiz.\n"
-        "• Tizim avtomatik tarzda <b>DTM (3.1 / 2.1)</b>, <b>Rash Modeli</b> yoki <b>Standart</b> usulda ballarni va o'rinlarni hisoblaydi.\n"
-        "• 30–40 nafar o'quvchini ro'yxatdan 1-klikda (Bulk Import) qo'sha olasiz.\n\n"
-        "2️⃣ <b>O'QUV MARKAZLARI UCHUN:</b>\n"
-        "• Kunlik yo'qlama (Davomat), oylik to'lov va qarzlar nazorati hamda <b>QR-kodli 'Bilim Rentgeni' PDF</b> tahlilnomasi.\n\n"
+        "• Tizim avtomatik tarzda <b>DTM (3.1 / 2.1)</b>, <b>Rash Modeli</b> yoki <b>Standart</b> usulda ballarni hisoblaydi.\n\n"
+        "2️⃣ <b>O'QUV MARKAZ DIREKTORLARI UCHUN:</b>\n"
+        "• Markazning sof foydasi, fan o'qituvchilarining maosh ulushi (Payroll), guruhlar rentabelligi va global reyting.\n\n"
         "3️⃣ <b>OTA-ONALAR UCHUN:</b>\n"
-        "• Ota-ona farzandining 5 xonali PIN-kodini botga 1 marta kiritadi va barcha test hamda davomat ma'lumotlarini oladi."
+        "• Ota-ona farzandining 5 xonali PIN-kodini botga 1 marta kiritadi va barcha test, to'lov kvitansiyasi hamda davomat ma'lumotlarini oladi."
     )
     await message.answer(
         text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
@@ -478,13 +471,13 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
         cabinet_block = (
             f"ℹ️ <b>Sizda hali Ustoz kabineti faollashtirilmagan.</b>\n"
             f"• Sizning Telegram ID raqamingiz: <code>{user_id}</code>\n"
-            f"• Quyidagi <b>«🎁 7 kunlik PRO Sinovni Yoqish»</b> tugmasini bosib, hoziroq bepul shaxsiy kabinet ochishingiz mumkin!\n"
+            f"• Quyidagi <b>«🎁 {settings.TRIAL_DAYS} kunlik PRO Sinovni Yoqish»</b> tugmasini bosib, hoziroq bepul shaxsiy kabinet ochishingiz mumkin!\n"
         )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="🎁 7 kunlik PRO Sinovni Yoqish (Bepul)",
+                        text=f"🎁 {settings.TRIAL_DAYS} kunlik PRO Sinovni Yoqish (Bepul)",
                         callback_data="activate_free_trial",
                     )
                 ],
@@ -498,13 +491,13 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
         )
 
     pricing_block = (
-        "\n💎 <b>ZEHNPRO OBUNA TARIFLARI:</b>\n\n"
-        "1️⃣ <b>🎁 SINOV (TRIAL) — BEPUL (7 kun, 25 o'quvchigacha)</b>\n"
-        "• Tizimni to'liq sinab ko'rish, Speed-Pad 6s va QR-kodli PDF generatsiya.\n\n"
-        "2️⃣ <b>🚀 REPETITOR PRO — 150,000 so'm / oy (200 o'quvchigacha)</b>\n"
-        "• Shaxsiy kabinet, cheksiz imtihonlar, davomat va qarzlar CRM, Ota-onalarga Telegram orqali PDF yuborish.\n\n"
-        "3️⃣ <b>🏢 O'QUV MARKAZ MAX — 350,000 so'm / oy (Cheksiz)</b>\n"
-        "• Katta o'quv markazlari uchun: fan o'qituvchilarini (Sub-Teachers) qo'shish, ommaviy (Bulk) boshqaruv va 24/7 yordam."
+        f"\n💎 <b>ZEHNPRO OBUNA TARIFLARI:</b>\n\n"
+        f"1️⃣ <b>🎁 SINOV (TRIAL) — BEPUL ({settings.TRIAL_DAYS} kun, {settings.LIMIT_TRIAL_STUDENTS} o'quvchigacha)</b>\n"
+        f"• Tizimni to'liq sinab ko'rish, Speed-Pad 6s va QR-kodli PDF generatsiya.\n\n"
+        f"2️⃣ <b>🚀 REPETITOR PRO — {settings.PRICE_PRO:,} so'm / oy ({settings.LIMIT_PRO_STUDENTS} o'quvchigacha)</b>\n"
+        f"• Shaxsiy kabinet, cheksiz imtihonlar, davomat va qarzlar CRM, Ota-onalarga Telegram orqali PDF yuborish.\n\n"
+        f"3️⃣ <b>🏢 O'QUV MARKAZ MAX — {settings.PRICE_ENTERPRISE:,} so'm / oy (Cheksiz)</b>\n"
+        f"• Katta o'quv markazlari uchun: Direktor moliya portali, fan o'qituvchilarini (Sub-Teachers) qo'shish va 24/7 yordam."
     )
 
     await target_msg.answer(cabinet_block + pricing_block, reply_markup=kb)
@@ -556,7 +549,8 @@ async def cb_activate_trial(call: CallbackQuery):
             owner_telegram_id=user_id,
             plan_type="trial",
             is_active=True,
-            subscription_until=datetime.now(timezone.utc) + timedelta(days=7),
+            subscription_until=datetime.now(timezone.utc)
+            + timedelta(days=settings.TRIAL_DAYS),
         )
         db.add(new_center)
         await db.commit()
@@ -568,8 +562,7 @@ async def cb_activate_trial(call: CallbackQuery):
             f"🔗 Username: {username_str}\n"
             f"🆔 Telegram ID: <code>{user_id}</code>\n"
             f"🔑 Login: <code>{login_str}</code>\n"
-            f"⏳ Obuna: <b>7 kunlik Trial</b>\n\n"
-            f"💡 <i>Ustozga telefon raqamini tasdiqlash so'rovi yuborildi:</i>"
+            f"⏳ Obuna: <b>{settings.TRIAL_DAYS} kunlik Trial</b>"
         )
         await notify_superadmins(
             admin_alert,
@@ -577,11 +570,11 @@ async def cb_activate_trial(call: CallbackQuery):
             reply_markup=get_admin_manage_keyboard(new_center.id, user_id),
         )
 
-    await call.answer("🎉 7 kunlik Sinov kabinetingiz faollashtirildi!", show_alert=True)
+    await call.answer("🎉 Sinov kabinetingiz faollashtirildi!", show_alert=True)
     if call.message:
         await call.message.answer(
-            "🎉 <b>Tabriklaymiz! Sizga 7 kunlik bepul PRO Sinov kabineti ochildi!</b>\n\n"
-            "📞 <i>Sizga texnik yordam ko'rsatishimiz va obuna bo'yicha bog'lanishimiz uchun pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing:</i>",
+            f"🎉 <b>Tabriklaymiz! Sizga {settings.TRIAL_DAYS} kunlik bepul Sinov kabineti ochildi!</b>\n\n"
+            "📞 <i>Pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing:</i>",
             reply_markup=get_main_reply_keyboard(
                 user_id=user_id, full_name=full_name, ask_phone=True
             ),
@@ -625,7 +618,8 @@ async def msg_contact_received(message: Message):
                 owner_telegram_id=user.id,
                 plan_type="trial",
                 is_active=True,
-                subscription_until=datetime.now(timezone.utc) + timedelta(days=7),
+                subscription_until=datetime.now(timezone.utc)
+                + timedelta(days=settings.TRIAL_DAYS),
             )
             db.add(new_center)
             await db.commit()
@@ -639,8 +633,7 @@ async def msg_contact_received(message: Message):
             f"👨‍🏫 Ustoz: <b>{user.full_name}</b> ({center_name})\n"
             f"📱 Telefon: <b>{phone}</b>\n"
             f"🔗 Username: {username_str}\n"
-            f"🆔 Telegram ID: <code>{user.id}</code>\n\n"
-            f"✅ <i>Raqam SuperAdmin paneliga ham avtomatik saqlandi!</i>"
+            f"🆔 Telegram ID: <code>{user.id}</code>"
         )
         await notify_superadmins(
             admin_alert,
@@ -649,8 +642,7 @@ async def msg_contact_received(message: Message):
         )
 
     await message.answer(
-        f"✅ <b>Rahmat! Telefon raqamingiz ({phone}) tasdiqlandi.</b>\n"
-        f"Endi pastdagi <b>«📱 Ustoz Kabineti (Mini App)»</b> tugmasini bosib ishlashni boshlashingiz mumkin!",
+        f"✅ <b>Rahmat! Telefon raqamingiz ({phone}) tasdiqlandi.</b>",
         reply_markup=get_main_reply_keyboard(
             user_id=user.id, full_name=user.full_name, ask_phone=False
         ),
@@ -680,16 +672,14 @@ async def cb_request_paid_sub(call: CallbackQuery):
             f"👨‍🏫 Foydalanuvchi: <b>{user.full_name}</b>\n"
             f"📱 Telefon: <b>{phone_str}</b>\n"
             f"🔗 Username: {username_str}\n"
-            f"🆔 Telegram ID: <code>{user.id}</code>\n\n"
-            f"⚡ <i>Mijoz bilan bog'lanib, to'lovdan so'ng pastdagi tugma orqali obunani 1-klikda yoqib bering:</i>"
+            f"🆔 Telegram ID: <code>{user.id}</code>"
         )
         await notify_superadmins(alert_text, db, reply_markup=kb)
 
     await call.answer("So'rovingiz adminga yuborildi!", show_alert=True)
     if call.message:
         await call.message.answer(
-            "✅ <b>Obuna bo'yicha so'rovingiz SuperAdminga yuborildi!</b>\n\n"
-            "📞 Adminimiz tez orada siz bilan bog'lanadi. Agar telefon raqamingizni hali yubormagan bo'lsangiz, pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing.",
+            "✅ <b>Obuna bo'yicha so'rovingiz SuperAdminga yuborildi!</b>",
             reply_markup=get_main_reply_keyboard(
                 user_id=user.id, full_name=user.full_name, ask_phone=True
             ),
@@ -698,11 +688,16 @@ async def cb_request_paid_sub(call: CallbackQuery):
 
 @bot_router.callback_query(F.data.startswith("adm_sub:"))
 async def cb_admin_quick_sub(call: CallbackQuery):
-    _, center_id_str, plan_type, days_str = call.data.split(":")
-    center_id = int(center_id_str)
-    days = int(days_str)
-
     async with AsyncSessionLocal() as db:
+        admin_ids = await get_admin_chat_ids(db)
+        if call.from_user.id not in admin_ids:
+            await call.answer("⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True)
+            return
+
+        _, center_id_str, plan_type, days_str = call.data.split(":")
+        center_id = int(center_id_str)
+        days = int(days_str)
+
         center = (
             await db.execute(select(Center).where(Center.id == center_id))
         ).scalar_one_or_none()
@@ -739,8 +734,7 @@ async def cb_admin_quick_sub(call: CallbackQuery):
                     f"🎉 <b>TABRIKLAYMIZ! OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
                     f"🏫 Kabinet: <b>{center_name}</b>\n"
                     f"💎 Tarif: <b>{plan_type.upper()}</b>\n"
-                    f"📅 Yangi muddat: <b>{sub_str} gacha</b> (+{days} kun)\n\n"
-                    f"🚀 Pastdagi <b>«📱 Ustoz Kabineti (Mini App)»</b> tugmasi orqali to'liq quvvatda ishlashingiz mumkin!"
+                    f"📅 Yangi muddat: <b>{sub_str} gacha</b> (+{days} kun)"
                 ),
             )
         except Exception:
@@ -749,8 +743,13 @@ async def cb_admin_quick_sub(call: CallbackQuery):
 
 @bot_router.callback_query(F.data.startswith("adm_toggle:"))
 async def cb_admin_quick_toggle(call: CallbackQuery):
-    center_id = int(call.data.split(":")[1])
     async with AsyncSessionLocal() as db:
+        admin_ids = await get_admin_chat_ids(db)
+        if call.from_user.id not in admin_ids:
+            await call.answer("⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True)
+            return
+
+        center_id = int(call.data.split(":")[1])
         center = (
             await db.execute(select(Center).where(Center.id == center_id))
         ).scalar_one_or_none()
@@ -770,10 +769,8 @@ async def _send_parent_guide(message: Message):
     full_name = message.from_user.full_name
     text = (
         "👨‍👩‍👧 <b>OTA-ONALAR UCHUN ULANISH YO'RIQNOMASI:</b>\n\n"
-        "Farzandingizning har bir test natijasi va <b>«Bilim Rentgeni» PDF</b> tahlilnomasini olib turish juda oson:\n\n"
         "1️⃣ Farzandingiz o'qiydigan ustozdan <b>5 xonali shaxsiy PIN-kodni</b> so'rang.\n"
-        "2️⃣ O'sha <b>5 xonali raqamni</b> (masalan: <code>10001</code>) xuddi shu chatga yozib yuboring.\n\n"
-        "✅ <i>Bot sizni darhol farzandingiz profiliga ulaydi va barcha natijalarni PDF shaklida yuborib turadi!</i>"
+        "2️⃣ O'sha <b>5 xonali raqamni</b> (masalan: <code>10001</code>) xuddi shu chatga yozib yuboring."
     )
     await message.answer(
         text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
@@ -804,7 +801,7 @@ async def msg_my_child_results(message: Message):
         if not students:
             await message.answer(
                 "ℹ️ <b>Siz hali hech qaysi o'quvchiga ulanmagansiz!</b>\n\n"
-                "Farzandingiz ustozidan <b>5 xonali PIN-kodni</b> olib, shu yerga yozib yuboring (Masalan: <code>10001</code>).",
+                "Farzandingiz ustozidan <b>5 xonali PIN-kodni</b> olib, shu yerga yozib yuboring.",
                 reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name),
             )
             return
@@ -819,7 +816,7 @@ async def msg_my_child_results(message: Message):
             names = ", ".join(s.full_name for s in students)
             await message.answer(
                 f"👨‍🎓 Siz <b>{names}</b> profiliga ulangansiz.\n"
-                f"⏳ Hozircha tekshirilgan test natijalari mavjud emas. Ustoz yangi test tekshirishi bilan PDF hisobot shu yerga keladi!"
+                f"⏳ Hozircha tekshirilgan test natijalari mavjud emas."
             )
 
 

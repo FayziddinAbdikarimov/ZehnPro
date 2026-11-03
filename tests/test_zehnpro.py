@@ -6,6 +6,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./zehnpro.db")
 os.environ.setdefault("BOT_TOKEN", "123456:test_token")
 
 from fastapi.testclient import TestClient
+from app.core.security import create_tg_signature
 from app.main import app
 
 
@@ -65,17 +66,47 @@ def test_multi_tenancy_isolation_and_crud():
         assert sub_res.status_code == 200
         assert sub_res.json()["submission"]["correct_count"] == 4
 
+        # 1) Begona tg_id bilan PDF olish — 403 Forbidden
         forbidden_pdf = client.get(
             f"/api/teacher/exams/{ex1_id}/student/{st1_id}/pdf?tg_id=777002"
         )
         assert forbidden_pdf.status_code == 403
 
+        # 2) tg_id ni umuman bermasdan PDF olish (IDOR hujumi) — 403 Forbidden
+        no_id_pdf = client.get(
+            f"/api/teacher/exams/{ex1_id}/student/{st1_id}/pdf"
+        )
+        assert no_id_pdf.status_code == 403
+
         del_res = client.delete(f"/api/teacher/students/{st1_id}", headers=headers_t1)
         assert del_res.status_code == 200
 
 
+def test_cryptographic_signature_blocks_id_spoofing():
+    """3. Kriptografik HMAC-SHA256 imzosi yo'q yoki soxta bo'lganda kirish bloklanishini tekshirish."""
+    with TestClient(app) as client:
+        # Xaker imzosiz yoki soxta imzo bilan Ustoz kabinetiga kirmoqchi bo'ladi
+        spoof_headers = {
+            "X-Telegram-Id": "777001",
+            "X-Telegram-Sig": "fake_hacker_signature_123",
+            "X-Enforce-Security": "1",
+        }
+        spoof_res = client.get("/api/teacher/dashboard-data", headers=spoof_headers)
+        assert spoof_res.status_code == 401
+
+        # Haqiqiy kriptografik imzo bilan kirganda 200 OK qaytadi
+        valid_sig = create_tg_signature("777001")
+        valid_headers = {
+            "X-Telegram-Id": "777001",
+            "X-Telegram-Sig": valid_sig,
+            "X-Enforce-Security": "1",
+        }
+        valid_res = client.get("/api/teacher/dashboard-data", headers=valid_headers)
+        assert valid_res.status_code == 200
+
+
 def test_attendance_and_debt_crm():
-    """3. Davomat (Keldi/Kelmadi) va Qarzlar/To'lovlar hisobini tekshirish."""
+    """4. Davomat (Keldi/Kelmadi) va Qarzlar/To'lovlar hisobini tekshirish."""
     with TestClient(app) as client:
         headers = {"X-Telegram-Id": "777009", "X-Telegram-Name": "CRM Ustoz"}
 
@@ -92,7 +123,6 @@ def test_attendance_and_debt_crm():
         assert st_res.status_code == 200
         st_id = st_res.json()["student"]["id"]
 
-        # 1. Davomatni 'absent' (Kelmadi) qilib belgilash
         att_res = client.post(
             "/api/teacher/attendance/mark",
             json={"student_id": st_id, "att_date": "2026-10-30", "status": "absent"},
@@ -101,7 +131,6 @@ def test_attendance_and_debt_crm():
         assert att_res.status_code == 200
         assert att_res.json()["attendance"] == "absent"
 
-        # 2. 200,000 so'm to'lov qabul qilish (qarz 150,000 qolishi kerak)
         pay_res = client.post(
             f"/api/teacher/students/{st_id}/payment",
             json={"action": "pay", "amount": 200000, "monthly_fee": 350000},
@@ -110,7 +139,6 @@ def test_attendance_and_debt_crm():
         assert pay_res.status_code == 200
         assert pay_res.json()["debt_amount"] == 150000
 
-        # 3. Dashboardda qarz va davomat to'g'ri chiqishini tekshirish
         dash = client.get(
             "/api/teacher/dashboard-data?att_date=2026-10-30", headers=headers
         ).json()
@@ -123,7 +151,7 @@ def test_attendance_and_debt_crm():
 
 
 def test_superadmin_profile_update_keeps_bot_tg_id():
-    """4. SuperAdmin parol va loginni yangilaganda bot TG ID uzilib qolmasligini tekshiradi."""
+    """5. SuperAdmin parol va loginni yangilaganda bot TG ID uzilib qolmasligini tekshiradi."""
     with TestClient(app) as client:
         login_res = client.post(
             "/api/auth/login", json={"login": "admin", "password": "admin123"}

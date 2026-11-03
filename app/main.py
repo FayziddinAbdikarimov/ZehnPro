@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import admin_routes, auth_routes, center_routes, teacher_routes
@@ -25,6 +25,23 @@ from app.services.pdf_generator import PDFGenerator
 templates = Jinja2Templates(directory="app/web/templates")
 
 
+async def upgrade_postgres_bigint_columns():
+    """PostgreSQL bazasida Telegram ID ustunlarini 64-bit BIGINT ga xavfsiz o'tkazish."""
+    if "postgresql" not in settings.DATABASE_URL:
+        return
+    stmts = [
+        "ALTER TABLE IF EXISTS sub_teachers ALTER COLUMN teacher_telegram_id TYPE BIGINT;",
+        "ALTER TABLE IF EXISTS centers ALTER COLUMN owner_telegram_id TYPE BIGINT;",
+        "ALTER TABLE IF EXISTS students ALTER COLUMN parent_telegram_id TYPE BIGINT;",
+    ]
+    async with engine.begin() as conn:
+        for sql in stmts:
+            try:
+                await conn.execute(text(sql))
+            except Exception:
+                pass
+
+
 async def seed_initial_data():
     async with AsyncSessionLocal() as db:
         await auth_routes.get_or_create_superadmin_record(db)
@@ -35,7 +52,7 @@ async def seed_initial_data():
 
         demo_center = Center(
             name="Oltinsoy Ziyo O'quv Markazi",
-            phone="+998996676497",
+            phone=settings.ADMIN_PHONE,
             login="demo",
             password_hash=get_password_hash("demo123"),
             plan_type="enterprise",
@@ -73,6 +90,7 @@ async def seed_initial_data():
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await upgrade_postgres_bigint_columns()
     await seed_initial_data()
 
     bot_task = None
@@ -162,7 +180,7 @@ async def public_student_pdf_by_pin(
     rank = next((i for i, s in enumerate(all_subs, start=1) if s.student_id == student.id), 1)
 
     pdf_bytes = PDFGenerator.generate_student_xray_pdf(
-        center_name=center.name if center else "ZehnPro Markazi",
+        center_name=center.name if center else settings.PROJECT_NAME,
         exam_title=exam.title,
         subject=exam.subject,
         scoring_type=exam.scoring_type,
@@ -191,13 +209,11 @@ async def superadmin_page(request: Request):
 
 @app.get("/center")
 async def center_executive_page(request: Request):
-    """O'quv markaz rahbarlari (Direktor) uchun Moliya va Reyting portali."""
     return templates.TemplateResponse(request=request, name="center_portal.html")
 
 
 @app.get("/webapp")
 async def teacher_webapp_page(request: Request):
-    """O'qituvchilar uchun Speed-Pad va Davomat skaneri."""
     return templates.TemplateResponse(request=request, name="webapp.html")
 
 

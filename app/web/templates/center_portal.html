@@ -626,9 +626,11 @@
                 getActiveTgId() {
                     const urlParams = new URLSearchParams(window.location.search);
                     const urlTgId = urlParams.get('tg_id');
+                    const urlTgSig = urlParams.get('tg_sig');
                     const urlTgName = urlParams.get('tg_name');
                     if (urlTgId && /^\d+$/.test(urlTgId)) {
                         localStorage.setItem('zp_tg_id', urlTgId);
+                        if (urlTgSig) localStorage.setItem('zp_tg_sig', urlTgSig);
                         if (urlTgName) localStorage.setItem('zp_tg_name', urlTgName);
                     }
                     const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
@@ -639,19 +641,27 @@
                     return urlTgId || localStorage.getItem('zp_tg_id') || null;
                 },
 
+                getActiveTgSig() {
+                    const urlParams = new URLSearchParams(window.location.search);
+                    return urlParams.get('tg_sig') || localStorage.getItem('zp_tg_sig') || '';
+                },
+
                 getScannerUrl() {
                     const uid = this.getActiveTgId();
-                    return uid ? `/webapp?tg_id=${uid}` : '/webapp';
+                    const sig = this.getActiveTgSig();
+                    return uid ? `/webapp?tg_id=${uid}&tg_sig=${sig}` : '/webapp';
                 },
 
                 getRequestHeaders() {
                     const headers = { 'Content-Type': 'application/json' };
                     const activeTgId = this.getActiveTgId();
+                    const activeTgSig = this.getActiveTgSig();
                     if (window.Telegram?.WebApp?.initData) {
                         headers['X-Telegram-Init-Data'] = window.Telegram.WebApp.initData;
                     }
                     if (activeTgId) {
                         headers['X-Telegram-Id'] = String(activeTgId);
+                        if (activeTgSig) headers['X-Telegram-Sig'] = activeTgSig;
                         const savedName = localStorage.getItem('zp_tg_name') || 'Markaz';
                         headers['X-Telegram-Name'] = savedName.replace(/[^\x20-\x7E]/g, '') || 'Markaz';
                     } else {
@@ -659,7 +669,6 @@
                     }
                     return headers;
                 },
-
                 async initPortal() {
                     if (window.Telegram?.WebApp) {
                         window.Telegram.WebApp.expand();

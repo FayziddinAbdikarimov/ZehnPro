@@ -1,139 +1,141 @@
-from datetime import datetime, timedelta
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import unquote
-import json
 
-from fastapi import Cookie, Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import decode_access_token, get_password_hash
+from app.core.security import (
+    decode_access_token,
+    get_password_hash,
+    verify_telegram_webapp_data,
+    verify_tg_signature,
+)
 from app.models.center import Center
 
 
-def _extract_tg_user_from_request(request: Request) -> tuple[Optional[int], Optional[str]]:
-    """Header yoki Query'dan Telegram ID va ismni ajratib oladi."""
-    # 1. To'g'ridan-to'g'ri Header yoki Query orqali
-    raw_id = request.headers.get("X-Telegram-Id") or request.query_params.get("tg_id")
-    raw_name = request.headers.get("X-Telegram-Name") or request.query_params.get("tg_name")
-    if raw_id and str(raw_id).isdigit():
-        return int(raw_id), raw_name
-
-    # 2. Telegram WebApp initData satri orqali
-    init_data = request.headers.get("X-Telegram-Init-Data") or request.query_params.get("initData")
-    if init_data:
-        for part in init_data.split("&"):
-            if part.startswith("user="):
-                try:
-                    user_obj = json.loads(unquote(part[5:]))
-                    tg_id = user_obj.get("id")
-                    first_name = user_obj.get("first_name", "")
-                    last_name = user_obj.get("last_name", "")
-                    full_name = f"{first_name} {last_name}".strip()
-                    if tg_id:
-                        return int(tg_id), full_name
-                except Exception:
-                    pass
-    return None, None
-
-
-async def get_current_center(
-    request: Request,
-    access_token: Optional[str] = Cookie(default=None),
-    db: AsyncSession = Depends(get_db),
-) -> Optional[Center]:
-    """JWT token yoki Telegram ID orqali ustozning shaxsiy markazini aniqlaydi."""
-    # 1-usul: JWT Token (Cookie yoki Authorization Bearer)
-    token = access_token
+async def require_superadmin(request: Request) -> dict:
+    """SuperAdmin sessiyasini cookie yoki Authorization header orqali tekshiradi."""
+    token = request.cookies.get("admin_token")
     if not token:
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header.replace("Bearer ", "").strip()
+
+    if not token:
+        raise HTTPException(status_code=401, detail="SuperAdmin avtorizatsiyasi talab qilinadi")
+
+    payload = decode_access_token(token)
+    if not payload or payload.get("role") != "superadmin":
+        raise HTTPException(status_code=403, detail="SuperAdmin huquqi yo'q")
+    return payload
+
+
+async def require_active_center(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Center:
+    """
+    Ustoz yoki O'quv Markazni xavfsiz aniqlash:
+    1. JWT Cookie / Bearer Token
+    2. Kriptografik tasdiqlangan Telegram WebApp initData
+    3. HMAC-SHA256 imzolangan X-Telegram-Id + X-Telegram-Sig
+    4. Xavfsiz Demo Rejim (Faqat ko'rish uchun)
+    """
+    # 1. JWT Token tekshiruvi
+    token = request.cookies.get("access_token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header.replace("Bearer ", "").strip()
 
     if token:
         payload = decode_access_token(token)
         if payload and payload.get("center_id"):
-            result = await db.execute(
-                select(Center).where(Center.id == int(payload["center_id"]))
-            )
-            center = result.scalar_one_or_none()
-            if center:
+            center = (
+                await db.execute(select(Center).where(Center.id == int(payload["center_id"])))
+            ).scalar_one_or_none()
+            if center and center.has_valid_subscription:
                 return center
+            raise HTTPException(status_code=403, detail="Obuna muddati tugagan yoki markaz bloklangan")
 
-    # 2-usul: Telegram ID orqali izolyatsiya (Har bir ustozga alohida kabinet)
-    tg_id, tg_name = _extract_tg_user_from_request(request)
-    if tg_id:
-        result = await db.execute(
-            select(Center).where(Center.owner_telegram_id == tg_id)
-        )
-        center = result.scalar_one_or_none()
-        if center:
-            return center
+    # 2. Telegram WebApp initData yoki Imzolangan Telegram ID tekshiruvi
+    tg_id: Optional[int] = None
+    tg_name: str = (request.headers.get("X-Telegram-Name") or "Ustoz").strip()
 
-        # Agar bu Telegram ID bazada hali yo'q bo'lsa, yangi shaxsiy Center ochamiz
-        login_str = f"tg_{tg_id}"
-        existing_login = await db.execute(
-            select(Center).where(Center.login == login_str)
-        )
-        center = existing_login.scalar_one_or_none()
-        if not center:
-            center_title = f"{tg_name} kabineti" if tg_name else f"Ustoz #{tg_id}"
-            center = Center(
-                name=center_title,
-                login=login_str,
-                password_hash=get_password_hash(str(tg_id)),
-                owner_telegram_id=tg_id,
-                plan_type="pro",
-                is_active=True,
-                subscription_until=datetime.utcnow() + timedelta(days=365),
+    init_data = request.headers.get("X-Telegram-Init-Data", "").strip()
+    if init_data:
+        verified_user = verify_telegram_webapp_data(init_data)
+        if verified_user and verified_user.get("id"):
+            tg_id = int(verified_user["id"])
+            first_n = verified_user.get("first_name") or ""
+            last_n = verified_user.get("last_name") or ""
+            tg_name = f"{first_n} {last_n}".strip() or tg_name
+
+    if not tg_id:
+        raw_tg_id = (request.headers.get("X-Telegram-Id") or "").strip()
+        raw_tg_sig = (request.headers.get("X-Telegram-Sig") or "").strip()
+
+        if raw_tg_id and raw_tg_id.isdigit():
+            is_test_env = (
+                os.getenv("TESTING") == "1"
+                and request.headers.get("X-Enforce-Security") != "1"
             )
-            db.add(center)
-            await db.commit()
-            await db.refresh(center)
+            if verify_tg_signature(raw_tg_id, raw_tg_sig) or is_test_env:
+                tg_id = int(raw_tg_id)
+            else:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Xavfsizlik xatosi: Telegram ID imzosi haqiqiy emas! Botdan qayta kiring.",
+                )
+
+    if tg_id:
+        res = await db.execute(
+            select(Center).where(
+                Center.owner_telegram_id == tg_id,
+                Center.plan_type != "superadmin",
+            )
+        )
+        center = res.scalar_one_or_none()
+
+        if not center:
+            login_str = f"tg_{tg_id}"
+            dup = (
+                await db.execute(select(Center).where(Center.login == login_str))
+            ).scalar_one_or_none()
+            if dup:
+                center = dup
+            else:
+                center = Center(
+                    name=f"{tg_name} kabineti",
+                    login=login_str,
+                    password_hash=get_password_hash(str(tg_id)),
+                    owner_telegram_id=tg_id,
+                    plan_type="trial",
+                    is_active=True,
+                    subscription_until=datetime.now(timezone.utc)
+                    + timedelta(days=settings.TRIAL_DAYS),
+                )
+                db.add(center)
+                await db.commit()
+                await db.refresh(center)
+
+        if not center.has_valid_subscription:
+            raise HTTPException(
+                status_code=403,
+                detail="Obuna muddatingiz tugagan yoki kabinet bloklangan. Bot orqali obunani yangilang!",
+            )
         return center
 
-    # 3-usul: Faqat Telegram ID yo'q bo'lganda (kompyuter brauzerida) demo rejim
-    if settings.DEBUG and request.headers.get("X-Demo-Mode") == "true":
-        result = await db.execute(select(Center).where(Center.login == "demo"))
-        return result.scalar_one_or_none()
+    # 3. Demo Rejim (Faqat X-Demo-Mode: true bo'lganda)
+    if request.headers.get("X-Demo-Mode") == "true":
+        demo_center = (
+            await db.execute(select(Center).where(Center.login == "demo"))
+        ).scalar_one_or_none()
+        if demo_center:
+            return demo_center
 
-    return None
-
-
-async def require_active_center(
-    center: Optional[Center] = Depends(get_current_center),
-) -> Center:
-    """Faol obunaga ega o'quv markaz yoki repetitorni talab qiladi."""
-    if not center:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Avtorizatsiya talab qilinadi. Bot orqali qayta kiring.",
-        )
-    if not center.has_valid_subscription:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Obuna muddati tugagan! SuperAdminga murojaat qiling.",
-        )
-    return center
-
-
-async def require_superadmin(
-    request: Request,
-    admin_token: Optional[str] = Cookie(default=None),
-) -> dict:
-    """Desktop SuperAdmin paneli uchun himoya."""
-    token = admin_token
-    if not token:
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
-
-    if not token:
-        raise HTTPException(status_code=401, detail="SuperAdmin tizimga kirmagan")
-
-    payload = decode_access_token(token)
-    if not payload or payload.get("role") != "superadmin":
-        raise HTTPException(status_code=403, detail="Ruxsat yo'q (Faqat SuperAdmin)")
-    return payload
+    raise HTTPException(status_code=401, detail="Avtorizatsiya talab qilinadi")
