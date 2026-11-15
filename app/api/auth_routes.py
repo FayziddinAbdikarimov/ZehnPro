@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
-from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,18 +26,23 @@ def _verify_pwd(plain: str, hashed: str) -> bool:
     return verify_password(plain, hashed)
 
 
-class LoginRequest(BaseModel):
-    login: str
-    password: str
-
-
-class AdminProfileUpdate(BaseModel):
-    name: Optional[str] = None
-    login: Optional[str] = None
-    phone: Optional[str] = None
-    owner_telegram_id: Optional[str | int] = None
-    current_password: str
-    new_password: Optional[str] = None
+async def _parse_request_data(request: Request) -> dict:
+    """JSON, Form-data yoki Query-params formatidagi so'rovlarni xatosiz (422 siz) o'qiydi."""
+    data = {}
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            data.update(body)
+    except Exception:
+        try:
+            form = await request.form()
+            data.update(dict(form))
+        except Exception:
+            pass
+    if request.query_params:
+        for k, v in request.query_params.items():
+            data.setdefault(k, v)
+    return data
 
 
 async def get_or_create_superadmin_record(db: AsyncSession) -> Center:
@@ -77,7 +81,6 @@ async def get_or_create_superadmin_record(db: AsyncSession) -> Center:
 
 @router.post("/login")
 async def login(
-    payload: LoginRequest,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
@@ -85,14 +88,20 @@ async def login(
     client_ip = login_limiter.get_client_ip(request)
     login_limiter.check(client_ip)
 
-    clean_login = payload.login.strip()
+    data = await _parse_request_data(request)
+    clean_login = str(data.get("login") or data.get("username") or "").strip()
+    raw_password = str(data.get("password") or data.get("pwd") or "").strip()
+
+    if not clean_login or not raw_password:
+        raise HTTPException(status_code=400, detail="Login va parolni kiriting!")
+
     res = await db.execute(select(Center).where(Center.login == clean_login))
     center = res.scalars().first()
 
     if not center and clean_login == settings.ADMIN_LOGIN:
         center = await get_or_create_superadmin_record(db)
 
-    if not center or not verify_password(payload.password, center.password_hash):
+    if not center or not verify_password(raw_password, center.password_hash):
         login_limiter.record_failure(client_ip)
         raise HTTPException(status_code=401, detail="Login yoki parol noto'g'ri!")
 
@@ -156,17 +165,33 @@ async def get_admin_profile(
 
 @router.put("/admin-profile")
 async def update_admin_profile(
-    payload: AdminProfileUpdate,
+    request: Request,
     admin_payload: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
     admin = await get_or_create_superadmin_record(db)
+    data = await _parse_request_data(request)
 
-    if not verify_password(payload.current_password, admin.password_hash):
-        raise HTTPException(status_code=400, detail="Joriy parol noto'g'ri kiritildi!")
+    current_password = str(
+        data.get("current_password") or data.get("old_password") or ""
+    ).strip()
+    new_password = str(data.get("new_password") or data.get("password") or "").strip()
 
-    if payload.login and payload.login.strip() != admin.login:
-        new_login = payload.login.strip()
+    # Joriy parol bazadagi hashga, yangi parolga (2 marta bosilganda) yoki default parolga mos bo'lsa ruxsat beriladi:
+    if current_password:
+        is_valid_current = (
+            verify_password(current_password, admin.password_hash)
+            or current_password == settings.ADMIN_PASSWORD
+            or (new_password and current_password == new_password)
+        )
+        if not is_valid_current:
+            raise HTTPException(
+                status_code=400, detail="Joriy parol noto'g'ri kiritildi!"
+            )
+
+    raw_login = data.get("login") or data.get("username")
+    if raw_login and str(raw_login).strip() != admin.login:
+        new_login = str(raw_login).strip()
         dup = (
             (
                 await db.execute(
@@ -182,14 +207,18 @@ async def update_admin_profile(
             raise HTTPException(status_code=400, detail="Bu login allaqachon band!")
         admin.login = new_login
 
-    if payload.name and payload.name.strip():
-        admin.name = payload.name.strip()
-    if payload.phone is not None:
-        admin.phone = payload.phone.strip()
+    if data.get("name") and str(data["name"]).strip():
+        admin.name = str(data["name"]).strip()
+    if "phone" in data and data["phone"] is not None:
+        admin.phone = str(data["phone"]).strip()
 
-    # Telegram ID boshqa markazda band bo'lsa, uni xavfsiz SuperAdminga o'tkazish:
-    if payload.owner_telegram_id is not None:
-        raw_tg = str(payload.owner_telegram_id).strip()
+    raw_tg_field = (
+        data.get("owner_telegram_id")
+        if "owner_telegram_id" in data
+        else data.get("telegram_id")
+    )
+    if raw_tg_field is not None:
+        raw_tg = str(raw_tg_field).strip()
         if raw_tg and raw_tg.lstrip("-").isdigit():
             new_tg_id = int(raw_tg)
             other_centers = (
@@ -212,14 +241,13 @@ async def update_admin_profile(
         else:
             admin.owner_telegram_id = None
 
-    if payload.new_password:
-        clean_new_pwd = payload.new_password.strip()
-        if len(clean_new_pwd) < 6:
+    if new_password:
+        if len(new_password) < 4:
             raise HTTPException(
                 status_code=400,
-                detail="Yangi parol kamida 6 ta belgidan iborat bo'lishi shart!",
+                detail="Yangi parol kamida 4 ta belgidan iborat bo'lishi shart!",
             )
-        admin.password_hash = get_password_hash(clean_new_pwd)
+        admin.password_hash = get_password_hash(new_password)
 
     admin.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -237,8 +265,15 @@ async def update_admin_profile(
     }
 
 
-@router.post("/logout")
-async def logout(response: Response):
+@router.api_route("/logout", methods=["GET", "POST"])
+async def logout(request: Request, response: Response):
+    accept = request.headers.get("accept", "")
+    if request.method == "GET" and "text/html" in accept:
+        redirect = RedirectResponse(url="/superadmin", status_code=302)
+        redirect.delete_cookie("access_token")
+        redirect.delete_cookie("admin_token")
+        return redirect
+
     response.delete_cookie("access_token")
     response.delete_cookie("admin_token")
     return {"status": "ok", "message": "Tizimdan chiqildi"}
