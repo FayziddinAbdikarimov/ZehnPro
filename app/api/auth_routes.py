@@ -1,201 +1,244 @@
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from datetime import datetime, timezone
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_superadmin
-from app.core import security as sec_module
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.security import (
+    create_access_token,
+    get_password_hash,
+    login_limiter,
+    verify_password,
+)
 from app.models.center import Center
 
-router = APIRouter(prefix="/api/auth", tags=["Auth & Admin Profile"])
+router = APIRouter(prefix="/api/auth", tags=["Authentication & SuperAdmin Management"])
+
+
+def _hash_pwd(password: str) -> str:
+    return get_password_hash(password)
 
 
 def _verify_pwd(plain: str, hashed: str) -> bool:
-    """Parolni xavfsiz tekshirish."""
-    if hasattr(sec_module, "verify_password"):
-        try:
-            return sec_module.verify_password(plain, hashed)
-        except Exception:
-            pass
-    return sec_module.get_password_hash(plain) == hashed
+    return verify_password(plain, hashed)
+
+
+class LoginRequest(BaseModel):
+    login: str
+    password: str
+
+
+class AdminProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    login: Optional[str] = None
+    phone: Optional[str] = None
+    owner_telegram_id: Optional[str | int] = None
+    current_password: str
+    new_password: Optional[str] = None
 
 
 async def get_or_create_superadmin_record(db: AsyncSession) -> Center:
-    """Bazadan SuperAdmin profilini topadi yoki dastlabki holatda yaratadi."""
     res = await db.execute(select(Center).where(Center.plan_type == "superadmin"))
-    admin_rec = res.scalar_one_or_none()
-    if admin_rec:
-        return admin_rec
+    admin = res.scalars().first()
+    if not admin:
+        existing_login = (
+            (
+                await db.execute(
+                    select(Center).where(Center.login == settings.ADMIN_LOGIN)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing_login:
+            existing_login.plan_type = "superadmin"
+            existing_login.is_active = True
+            await db.commit()
+            await db.refresh(existing_login)
+            return existing_login
 
-    default_login = getattr(settings, "ADMIN_LOGIN", "admin")
-    default_pass = getattr(settings, "ADMIN_PASSWORD", "admin123")
-
-    # Agar login band bo'lsa, superadmin_ tizim nomidan foydalaniladi
-    existing = (
-        await db.execute(select(Center).where(Center.login == default_login))
-    ).scalar_one_or_none()
-    final_login = default_login if not existing else f"super_{default_login}"
-
-    admin_rec = Center(
-        name="SuperAdmin",
-        phone="+998996676497",
-        login=final_login,
-        password_hash=sec_module.get_password_hash(default_pass),
-        plan_type="superadmin",
-        is_active=True,
-    )
-    db.add(admin_rec)
-    await db.commit()
-    await db.refresh(admin_rec)
-    return admin_rec
+        admin = Center(
+            name="ZehnPro Bosh Boshqaruv",
+            phone=getattr(settings, "ADMIN_PHONE", "+998900000000"),
+            login=settings.ADMIN_LOGIN,
+            password_hash=get_password_hash(settings.ADMIN_PASSWORD),
+            plan_type="superadmin",
+            is_active=True,
+        )
+        db.add(admin)
+        await db.commit()
+        await db.refresh(admin)
+    return admin
 
 
 @router.post("/login")
-async def login_endpoint(
+async def login(
+    payload: LoginRequest,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    """SuperAdmin va Markazlar uchun kirish."""
-    content_type = request.headers.get("content-type", "")
-    if "application/json" in content_type:
-        data = await request.json()
-        login = (data.get("login") or "").strip()
-        password = (data.get("password") or "").strip()
-    else:
-        form = await request.form()
-        login = str(form.get("login") or "").strip()
-        password = str(form.get("password") or "").strip()
+    client_ip = login_limiter.get_client_ip(request)
+    login_limiter.check(client_ip)
 
-    if not login or not password:
-        raise HTTPException(status_code=400, detail="Login va parol kiritilishi shart")
+    clean_login = payload.login.strip()
+    res = await db.execute(select(Center).where(Center.login == clean_login))
+    center = res.scalars().first()
 
-    admin_rec = await get_or_create_superadmin_record(db)
+    if not center and clean_login == settings.ADMIN_LOGIN:
+        center = await get_or_create_superadmin_record(db)
 
-    # 1. SuperAdmin tekshiruvi
-    if login == admin_rec.login and _verify_pwd(password, admin_rec.password_hash):
-        token = sec_module.create_access_token(
-            {"role": "superadmin", "sub": admin_rec.login}
-        )
-        response.set_cookie(
-            key="admin_token",
-            value=token,
-            httponly=True,
-            max_age=60 * 60 * 24 * 7,
-            samesite="lax",
-        )
-        return {"status": "ok", "role": "superadmin", "access_token": token}
-
-    # 2. O'quv markaz / Ustoz tekshiruvi
-    res = await db.execute(
-        select(Center).where(Center.login == login, Center.plan_type != "superadmin")
-    )
-    center = res.scalar_one_or_none()
-    if not center or not _verify_pwd(password, center.password_hash):
+    if not center or not verify_password(payload.password, center.password_hash):
+        login_limiter.record_failure(client_ip)
         raise HTTPException(status_code=401, detail="Login yoki parol noto'g'ri!")
 
-    token = sec_module.create_access_token(
-        {"role": "center", "center_id": center.id, "sub": center.login}
-    )
-    response.set_cookie(
-        key="access_token",
-        value=token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 7,
-        samesite="lax",
-    )
-    return {"status": "ok", "role": "center", "access_token": token}
+    if not center.is_active:
+        raise HTTPException(status_code=403, detail="Ushbu hisob vaqtincha bloklangan!")
 
+    login_limiter.clear(client_ip)
 
-@router.get("/logout")
-async def logout_endpoint(response: Response):
-    response.delete_cookie("admin_token")
-    response.delete_cookie("access_token")
-    return {"status": "ok"}
+    role = "superadmin" if center.plan_type == "superadmin" else "center"
+    token_data = {
+        "sub": center.login,
+        "center_id": center.id,
+        "role": role,
+        "plan_type": center.plan_type,
+    }
+    token = create_access_token(token_data)
+
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto") == "https"
+        or "postgresql" in getattr(settings, "DATABASE_URL", "")
+    )
+
+    cookie_params = {
+        "value": token,
+        "httponly": True,
+        "secure": is_https,
+        "samesite": "lax",
+        "max_age": 60 * 60 * 24 * 7,
+    }
+    response.set_cookie(key="access_token", **cookie_params)
+    if role == "superadmin":
+        response.set_cookie(key="admin_token", **cookie_params)
+
+    return {
+        "status": "ok",
+        "role": role,
+        "plan_type": center.plan_type,
+        "center_id": center.id,
+        "name": center.name,
+        "access_token": token,
+    }
 
 
 @router.get("/admin-profile")
-async def get_superadmin_profile(
-    _: dict = Depends(require_superadmin),
+async def get_admin_profile(
+    admin_payload: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """SuperAdmin shaxsiy profil ma'lumotlarini olish."""
-    admin_rec = await get_or_create_superadmin_record(db)
+    admin = await get_or_create_superadmin_record(db)
     return {
-        "name": admin_rec.name,
-        "login": admin_rec.login,
-        "phone": admin_rec.phone or "",
-        "owner_telegram_id": admin_rec.owner_telegram_id or "",
+        "status": "ok",
+        "profile": {
+            "name": admin.name,
+            "login": admin.login,
+            "phone": admin.phone,
+            "owner_telegram_id": admin.owner_telegram_id,
+        },
     }
 
 
 @router.put("/admin-profile")
-async def update_superadmin_profile(
-    response: Response,
-    payload: Dict[str, Any] = Body(...),
-    _: dict = Depends(require_superadmin),
+async def update_admin_profile(
+    payload: AdminProfileUpdate,
+    admin_payload: dict = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ):
-    """SuperAdmin login, parol va Telegram ID ma'lumotlarini botni uzmasdan yangilash."""
-    admin_rec = await get_or_create_superadmin_record(db)
+    admin = await get_or_create_superadmin_record(db)
 
-    current_password = (payload.get("current_password") or "").strip()
-    if not current_password or not _verify_pwd(current_password, admin_rec.password_hash):
+    if not verify_password(payload.current_password, admin.password_hash):
         raise HTTPException(status_code=400, detail="Joriy parol noto'g'ri kiritildi!")
 
-    new_login = (payload.get("login") or "").strip()
-    if not new_login:
-        raise HTTPException(status_code=400, detail="Yangi login bo'sh bo'lishi mumkin emas!")
-
-    if new_login != admin_rec.login:
+    if payload.login and payload.login.strip() != admin.login:
+        new_login = payload.login.strip()
         dup = (
-            await db.execute(select(Center).where(Center.login == new_login))
-        ).scalar_one_or_none()
-        if dup:
-            raise HTTPException(status_code=400, detail="Bu login bazada band!")
-        admin_rec.login = new_login
-
-    admin_rec.name = (payload.get("name") or admin_rec.name).strip()
-    admin_rec.phone = (payload.get("phone") or "").strip()
-
-    raw_tg = str(payload.get("owner_telegram_id") or "").strip()
-    if raw_tg.isdigit():
-        admin_rec.owner_telegram_id = int(raw_tg)
-    elif raw_tg == "":
-        admin_rec.owner_telegram_id = None
-
-    new_password = (payload.get("new_password") or "").strip()
-    if new_password:
-        if len(new_password) < 5:
-            raise HTTPException(
-                status_code=400, detail="Yangi parol kamida 5 ta belgidan iborat bo'lishi shart!"
+            (
+                await db.execute(
+                    select(Center).where(
+                        Center.login == new_login, Center.id != admin.id
+                    )
+                )
             )
-        admin_rec.password_hash = sec_module.get_password_hash(new_password)
+            .scalars()
+            .first()
+        )
+        if dup:
+            raise HTTPException(status_code=400, detail="Bu login allaqachon band!")
+        admin.login = new_login
 
+    if payload.name and payload.name.strip():
+        admin.name = payload.name.strip()
+    if payload.phone is not None:
+        admin.phone = payload.phone.strip()
+
+    # Telegram ID boshqa markazda band bo'lsa, uni xavfsiz SuperAdminga o'tkazish:
+    if payload.owner_telegram_id is not None:
+        raw_tg = str(payload.owner_telegram_id).strip()
+        if raw_tg and raw_tg.lstrip("-").isdigit():
+            new_tg_id = int(raw_tg)
+            other_centers = (
+                (
+                    await db.execute(
+                        select(Center).where(
+                            Center.owner_telegram_id == new_tg_id,
+                            Center.id != admin.id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for oc in other_centers:
+                oc.owner_telegram_id = None
+            if other_centers:
+                await db.flush()
+            admin.owner_telegram_id = new_tg_id
+        else:
+            admin.owner_telegram_id = None
+
+    if payload.new_password:
+        clean_new_pwd = payload.new_password.strip()
+        if len(clean_new_pwd) < 6:
+            raise HTTPException(
+                status_code=400,
+                detail="Yangi parol kamida 6 ta belgidan iborat bo'lishi shart!",
+            )
+        admin.password_hash = get_password_hash(clean_new_pwd)
+
+    admin.updated_at = datetime.now(timezone.utc)
     await db.commit()
-    await db.refresh(admin_rec)
-
-    # Sessiya uzilib qolmasligi uchun yangi token yozamiz
-    new_token = sec_module.create_access_token(
-        {"role": "superadmin", "sub": admin_rec.login}
-    )
-    response.set_cookie(
-        key="admin_token",
-        value=new_token,
-        httponly=True,
-        max_age=60 * 60 * 24 * 7,
-        samesite="lax",
-    )
+    await db.refresh(admin)
 
     return {
         "status": "ok",
-        "message": "SuperAdmin profili va xavfsizlik sozlamalari yangilandi!",
+        "message": "SuperAdmin profili muvaffaqiyatli yangilandi!",
         "profile": {
-            "name": admin_rec.name,
-            "login": admin_rec.login,
-            "phone": admin_rec.phone or "",
-            "owner_telegram_id": admin_rec.owner_telegram_id or "",
+            "name": admin.name,
+            "login": admin.login,
+            "phone": admin.phone,
+            "owner_telegram_id": admin.owner_telegram_id,
         },
     }
+
+
+@router.post("/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token")
+    response.delete_cookie("admin_token")
+    return {"status": "ok", "message": "Tizimdan chiqildi"}
