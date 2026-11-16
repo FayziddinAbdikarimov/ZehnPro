@@ -1,38 +1,30 @@
 <!DOCTYPE html>
-<html lang="uz">
+<html lang="uz" class="dark">
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport"
-        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>ZehnPro — O'quv Markaz Boshqaruv Portali</title>
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ZehnPro Enterprise — O'quv Markazi ERP & Analitika Portali</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
         rel="stylesheet">
     <style>
-        * {
-            -webkit-tap-highlight-color: transparent;
-            box-sizing: border-box;
-        }
-
         body {
             font-family: 'Plus Jakarta Sans', sans-serif;
-            background: #F1F5F9;
-            color: #0F172A;
+            background-color: #060A12;
+            color: #F8FAFC;
         }
 
-        .exec-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            box-shadow: 0 10px 30px -10px rgba(15, 23, 42, 0.05);
+        .glass {
+            background: rgba(15, 23, 42, 0.82);
+            backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
         }
 
-        .glass-dock {
-            background: rgba(15, 23, 42, 0.95);
-            backdrop-filter: blur(20px);
-            box-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.45);
+        .glass-card {
+            background: linear-gradient(145deg, rgba(30, 41, 59, 0.55), rgba(15, 23, 42, 0.9));
+            border: 1px solid rgba(255, 255, 255, 0.07);
         }
 
         [x-cloak] {
@@ -41,724 +33,1101 @@
     </style>
 </head>
 
-<body class="min-h-screen pb-24 lg:pb-10" x-data="centerExecutiveApp()" x-init="initPortal()">
+<body class="min-h-screen antialiased selection:bg-emerald-500 selection:text-slate-950" x-data="centerErpApp()"
+    x-init="init()">
 
     <!-- TOAST XABARNOMA -->
     <div x-show="toast.show" x-transition x-cloak
-        class="fixed top-4 right-4 left-4 sm:left-auto z-50 max-w-sm px-5 py-3.5 rounded-2xl shadow-2xl flex items-center justify-between text-xs font-extrabold"
-        :class="toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'">
-        <span x-text="toast.message"></span>
-        <button @click="toast.show = false" class="ml-3 opacity-75">✕</button>
+        class="fixed top-5 right-5 z-50 max-w-sm px-5 py-3.5 rounded-2xl shadow-2xl border flex items-center gap-3"
+        :class="toast.type === 'error' ? 'bg-rose-950/95 border-rose-500/40 text-rose-200' : 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'">
+        <span class="text-lg" x-text="toast.type === 'error' ? '⚠️' : '✅'"></span>
+        <p class="text-sm font-bold" x-text="toast.message"></p>
     </div>
 
-    <div class="lg:flex min-h-screen">
+    <!-- ==================== 1. KIRISH VA YANGI MARKAZ OCHISH ==================== -->
+    <div x-show="!isAuthenticated" x-cloak
+        class="min-h-screen flex items-center justify-center p-4 relative overflow-hidden">
+        <div class="absolute -top-40 -left-40 w-96 h-96 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none">
+        </div>
+        <div class="absolute -bottom-40 -right-40 w-96 h-96 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none">
+        </div>
 
-        <!-- DESKTOP SIDEBAR (Kompyuterda ko'rinadi) -->
-        <aside
-            class="hidden lg:flex lg:flex-col lg:w-72 bg-slate-950 text-white p-6 justify-between shrink-0 sticky top-0 h-screen">
-            <div class="space-y-8">
+        <div class="w-full max-w-md glass rounded-3xl p-7 sm:p-8 shadow-2xl relative z-10">
+            <div class="flex items-center justify-between mb-6">
                 <div class="flex items-center gap-3">
                     <div
-                        class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-indigo-500 to-emerald-400 flex items-center justify-center font-black text-xl shadow-lg">
-                        Z</div>
+                        class="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg shadow-emerald-500/20">
+                        ⚡</div>
                     <div>
-                        <h1 class="font-extrabold text-base tracking-tight" x-text="center.name || 'O\'quv Markaz'">
-                        </h1>
-                        <span
-                            class="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold uppercase">🏢
-                            Direktor Portali</span>
+                        <h1 class="text-xl font-extrabold tracking-tight text-white">ZehnPro <span
+                                class="text-emerald-400">ERP</span></h1>
+                        <p class="text-xs text-slate-400">O'quv markazlari va ustozlar tizimi</p>
+                    </div>
+                </div>
+                <a href="/" class="text-xs text-slate-400 hover:text-white transition">← Bosh sahifa</a>
+            </div>
+
+            <!-- Kirish / Ro'yxatdan o'tish Tablari -->
+            <div class="grid grid-cols-2 gap-1.5 p-1.5 bg-slate-900/90 rounded-2xl border border-slate-800 mb-6">
+                <button @click="authMode = 'login'"
+                    :class="authMode === 'login' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg' : 'text-slate-400 hover:text-white'"
+                    class="py-2.5 rounded-xl text-xs sm:text-sm transition">
+                    🔑 Tizimga kirish
+                </button>
+                <button @click="authMode = 'register'"
+                    :class="authMode === 'register' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg' : 'text-slate-400 hover:text-white'"
+                    class="py-2.5 rounded-xl text-xs sm:text-sm transition">
+                    🏢 Ro'yxatdan o'tish
+                </button>
+            </div>
+
+            <!-- LOGIN FORMASI -->
+            <form x-show="authMode === 'login'" @submit.prevent="submitLogin()" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">Login</label>
+                    <input type="text" x-model="loginForm.login" required placeholder="Markaz yoki ustoz logini"
+                        class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">Parol</label>
+                    <input type="password" x-model="loginForm.password" required placeholder="••••••••"
+                        class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                </div>
+                <button type="submit" :disabled="loading"
+                    class="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-extrabold text-sm shadow-lg shadow-emerald-500/20 hover:opacity-95 transition">
+                    <span x-show="!loading">Kabinetga kirish →</span>
+                    <span x-show="loading">Tekshirilmoqda...</span>
+                </button>
+            </form>
+
+            <!-- RO'YXATDAN O'TISH FORMASI -->
+            <form x-show="authMode === 'register'" @submit.prevent="submitRegister()" class="space-y-3.5">
+                <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300">
+                    🎁 <b>7 kunlik bepul sinov:</b> Ham Web-saytdan, ham Telegram Mini App'dan to'liq sinxron boshqaruv!
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" @click="regForm.account_type = 'enterprise'"
+                        :class="regForm.account_type === 'enterprise' ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300' : 'border-slate-800 bg-slate-900/60 text-slate-400'"
+                        class="p-2.5 rounded-xl border text-xs font-extrabold text-center transition">
+                        🏢 O'quv Markazi
+                    </button>
+                    <button type="button" @click="regForm.account_type = 'pro'"
+                        :class="regForm.account_type === 'pro' ? 'border-indigo-400 bg-indigo-500/15 text-indigo-300' : 'border-slate-800 bg-slate-900/60 text-slate-400'"
+                        class="p-2.5 rounded-xl border text-xs font-extrabold text-center transition">
+                        👨‍🏫 Mustaqil Ustoz
+                    </button>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-400 mb-1"
+                        x-text="regForm.account_type === 'enterprise' ? 'O\'quv markazi nomi *' : 'Ustoz F.I.Sh *'"></label>
+                    <input type="text" x-model="regForm.name" required placeholder="Masalan: Registon Ta'lim Markazi"
+                        class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">Telefon raqam *</label>
+                        <input type="text" x-model="regForm.phone" required placeholder="+998901234567"
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">Telegram ID (ixtiyoriy)</label>
+                        <input type="text" x-model="regForm.owner_telegram_id" placeholder="Masalan: 395078025"
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
                     </div>
                 </div>
 
-                <nav class="space-y-2 text-sm font-bold">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">Yangi Login *</label>
+                        <input type="text" x-model="regForm.login" required placeholder="registon_edu"
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">Parol *</label>
+                        <input type="password" x-model="regForm.password" required placeholder="Kamida 4 ta belgi"
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-400">
+                    </div>
+                </div>
+
+                <button type="submit" :disabled="loading"
+                    class="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-extrabold text-sm shadow-lg shadow-emerald-500/20 hover:opacity-95 transition">
+                    <span x-show="!loading">🚀 Hisob ochish va Boshlash</span>
+                    <span x-show="loading">Yaratilmoqda...</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- ==================== 2. ASOSIY ERP BOSHQARUV PORTALI ==================== -->
+    <div x-show="isAuthenticated" x-cloak class="min-h-screen flex flex-col lg:flex-row">
+
+        <!-- CHAP SIDEBAR -->
+        <aside
+            class="w-full lg:w-72 glass border-b lg:border-b-0 lg:border-r border-slate-800/80 p-5 flex flex-col justify-between shrink-0">
+            <div>
+                <div class="flex items-center justify-between mb-6">
+                    <div class="flex items-center gap-3">
+                        <div
+                            class="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-lg">
+                            ⚡</div>
+                        <div>
+                            <h2 class="font-extrabold text-white text-base leading-tight truncate max-w-[165px]"
+                                x-text="centerInfo.name || 'ZehnPro Markaz'"></h2>
+                            <span
+                                class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider mt-0.5"
+                                :class="isEnterprise() ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'"
+                                x-text="isEnterprise() ? '🏢 O\'quv Markaz ERP' : '👨‍🏫 Pro Ustoz'"></span>
+                        </div>
+                    </div>
+                    <button @click="loadAllData()" title="Yangilash"
+                        class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs">🔄</button>
+                </div>
+
+                <nav class="flex lg:flex-col gap-1.5 overflow-x-auto pb-2 lg:pb-0">
                     <button @click="activeTab = 'overview'"
-                        class="w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl transition"
-                        :class="activeTab === 'overview' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-white/5 hover:text-white'">
-                        <span>📊</span> <span>Moliya va Sof Foyda</span>
+                        :class="activeTab === 'overview' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>📊</span> <span>Executive Analitika</span>
                     </button>
                     <button @click="activeTab = 'teachers'"
-                        class="w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl transition"
-                        :class="activeTab === 'teachers' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-white/5 hover:text-white'">
-                        <span>👨‍🏫</span> <span>Ustozlar va Oylik (Payroll)</span>
+                        :class="activeTab === 'teachers' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>👨‍🏫</span> <span>Ustozlar va Maosh (KPI)</span>
+                        <span class="ml-auto px-2 py-0.5 text-[11px] rounded-full bg-slate-900/40"
+                            x-text="teachers.length"></span>
                     </button>
-                    <button @click="activeTab = 'rankings'"
-                        class="w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl transition"
-                        :class="activeTab === 'rankings' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-white/5 hover:text-white'">
-                        <span>🏆</span> <span>Umumiy Reyting & Rentgen</span>
+                    <button @click="activeTab = 'students'"
+                        :class="activeTab === 'students' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>🎓</span> <span>O'quvchilar va Davomat</span>
+                        <span class="ml-auto px-2 py-0.5 text-[11px] rounded-full bg-slate-900/40"
+                            x-text="students.length"></span>
                     </button>
-                    <button @click="activeTab = 'debtors'"
-                        class="w-full flex items-center justify-between px-4 py-3.5 rounded-2xl transition"
-                        :class="activeTab === 'debtors' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:bg-white/5 hover:text-white'">
-                        <div class="flex items-center gap-3"><span>💳</span> <span>Qarzdorlar Kassasi</span></div>
-                        <span x-show="kpis.debtors_count > 0"
-                            class="px-2 py-0.5 rounded-full bg-rose-500 text-white text-xs font-extrabold"
-                            x-text="kpis.debtors_count"></span>
+                    <button @click="activeTab = 'finance'"
+                        :class="activeTab === 'finance' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>💳</span> <span>Moliya va Kassa</span>
+                    </button>
+                    <button @click="activeTab = 'exams'"
+                        :class="activeTab === 'exams' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>⚡</span> <span>Imtihonlar va PDF</span>
+                        <span class="ml-auto px-2 py-0.5 text-[11px] rounded-full bg-slate-900/40"
+                            x-text="exams.length"></span>
+                    </button>
+                    <button @click="activeTab = 'settings'"
+                        :class="activeTab === 'settings' ? 'bg-emerald-500 text-slate-950 font-extrabold shadow-lg shadow-emerald-500/20' : 'text-slate-300 hover:bg-slate-800/60'"
+                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-xs sm:text-sm whitespace-nowrap transition">
+                        <span>⚙️</span> <span>Bot + Web Sinxron</span>
                     </button>
                 </nav>
             </div>
 
-            <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-                <p class="text-xs text-slate-400">Test tekshirish yoki davomat qilish kerakmi?</p>
-                <a :href="getScannerUrl()"
-                    class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition">
-                    ⚡ Ustoz Skaneriga O'tish
-                </a>
+            <div class="hidden lg:block pt-5 border-t border-slate-800/80 space-y-3">
+                <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 text-xs space-y-1">
+                    <div class="text-slate-400">Obuna muddati: <b class="text-white"
+                            x-text="centerInfo.subscription_until || 'Faol'"></b></div>
+                    <div class="font-bold" :class="centerInfo.owner_telegram_id ? 'text-emerald-400' : 'text-amber-400'"
+                        x-text="centerInfo.owner_telegram_id ? '🤖 Bot ulangan (ID: ' + centerInfo.owner_telegram_id + ')' : '⚠️ Telegram ID ulanmagan'">
+                    </div>
+                </div>
+                <button @click="logout()"
+                    class="w-full py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 text-xs font-bold transition">
+                    🚪 Tizimdan chiqish
+                </button>
             </div>
         </aside>
 
-        <!-- ASOSIY KONTENT -->
-        <div class="flex-1 min-w-0">
+        <!-- O'NG KONTENT MAYDONI -->
+        <main class="flex-1 p-5 sm:p-8 overflow-y-auto space-y-6">
 
-            <!-- MOBILE & DESKTOP TOP BAR -->
-            <header
-                class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-8 py-3.5 flex items-center justify-between">
-                <div class="flex items-center gap-3 min-w-0">
-                    <div
-                        class="lg:hidden w-10 h-10 rounded-2xl bg-gradient-to-tr from-slate-900 to-indigo-600 flex items-center justify-center font-black text-white text-base shrink-0">
-                        🏢</div>
-                    <div class="min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="font-extrabold text-sm sm:text-lg text-slate-900 truncate"
-                                x-text="center.name || 'Markaz Boshqaruvi'"></h2>
-                            <span
-                                class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold uppercase">Direktor</span>
-                        </div>
-                        <p class="text-[11px] text-slate-500 font-semibold">
-                            Obuna: <b class="text-emerald-600" x-text="center.subscription_until"></b> •
-                            <span x-text="kpis.total_students + ' o\'quvchi'"></span> •
-                            <span x-text="kpis.total_groups + ' guruh'"></span>
-                        </p>
-                    </div>
+            <!-- TOP BAR -->
+            <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+                <div>
+                    <h1 class="text-xl sm:text-2xl font-extrabold text-white" x-text="pageTitle()"></h1>
+                    <p class="text-xs text-slate-400">Web-portal va Telegram Mini App yagona real-vaqt bazasida
+                        ishlamoqda</p>
                 </div>
-
-                <div class="flex items-center gap-2 shrink-0">
-                    <button @click="loadCenterData()"
-                        class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold">🔄</button>
-                    <a :href="getScannerUrl()"
-                        class="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5">
-                        <span>⚡</span> <span class="hidden sm:inline">Speed-Pad Skaner</span>
+                <div class="flex items-center gap-2.5">
+                    <a :href="miniAppUrl()" target="_blank"
+                        class="px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-extrabold transition">
+                        📱 Speed-Pad 6s Terminalni ochish
                     </a>
+                    <button @click="logout()"
+                        class="lg:hidden px-3 py-2.5 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-bold">Chiqish</button>
                 </div>
-            </header>
+            </div>
 
-            <main class="max-w-6xl mx-auto p-4 sm:p-8 space-y-6">
-
-                <!-- =============================================================== -->
-                <!-- BO'LIM 1: 📊 MOLIYA, SOF FOYDA VA GURUHLAR                       -->
-                <!-- =============================================================== -->
-                <section x-show="activeTab === 'overview'" class="space-y-6">
-
-                    <!-- Executive Financial Hero Banner -->
-                    <div
-                        class="rounded-3xl p-6 sm:p-8 bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 text-white shadow-2xl">
-                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                            <div class="lg:col-span-5 space-y-2">
-                                <span
-                                    class="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-[11px] font-extrabold uppercase">
-                                    💎 Markazning Sof Foydasi (Net Profit)
-                                </span>
-                                <p class="text-3xl sm:text-4xl font-black text-white pt-1"
-                                    x-text="formatMoney(kpis.center_net_profit)"></p>
-                                <p class="text-xs text-slate-300">
-                                    Yig'ilgan to'lovlardan ustozlar ulushi (<span
-                                        x-text="formatMoney(kpis.teacher_payroll_fund)"></span>) chegirilgandagi sof
-                                    qoldiq.
-                                </p>
-                            </div>
-
-                            <div class="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-3">
-                                <div class="p-4 rounded-2xl bg-white/10 border border-white/10">
-                                    <p class="text-[10px] font-extrabold uppercase text-indigo-300">Oylik Shartnoma</p>
-                                    <p class="text-base sm:text-lg font-black mt-1"
-                                        x-text="formatMoney(kpis.expected_revenue)"></p>
-                                    <span class="text-[11px] text-slate-300">100% reja</span>
-                                </div>
-                                <div class="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/30">
-                                    <p class="text-[10px] font-extrabold uppercase text-emerald-300">Kassaga Tushgan</p>
-                                    <p class="text-base sm:text-lg font-black text-emerald-300 mt-1"
-                                        x-text="formatMoney(kpis.collected_revenue)"></p>
-                                    <span class="text-[11px] text-emerald-200">Amalda to'langan</span>
-                                </div>
-                                <div
-                                    class="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-rose-500/15 border border-rose-400/30">
-                                    <p class="text-[10px] font-extrabold uppercase text-rose-300">Jami Qarzlar</p>
-                                    <p class="text-base sm:text-lg font-black text-rose-300 mt-1"
-                                        x-text="formatMoney(kpis.total_debt)"></p>
-                                    <span class="text-[11px] text-rose-200"
-                                        x-text="kpis.debtors_count + ' ta qarzdor'"></span>
-                                </div>
-                            </div>
-                        </div>
+            <!-- ==================== 1-TAB: EXECUTIVE ANALITIKA ==================== -->
+            <div x-show="activeTab === 'overview'" class="space-y-6">
+                <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs text-slate-400 font-semibold">O'quvchilar va Guruhlar</div>
+                        <div class="text-3xl font-extrabold text-white mt-1.5" x-text="kpis.total_students || 0"></div>
+                        <div class="text-xs text-emerald-400 mt-1">Guruhlar: <b x-text="kpis.total_groups || 0"></b> ta
+                            • Ustozlar: <b x-text="kpis.total_teachers || 0"></b> nafar</div>
                     </div>
-
-                    <!-- Guruhlar Kesimida Moliyaviy va Akademik Tahlil -->
-                    <div class="exec-card rounded-3xl p-5 sm:p-6 space-y-4">
-                        <div class="flex items-center justify-between flex-wrap gap-2">
-                            <div>
-                                <h3 class="font-extrabold text-base text-slate-900">📁 Guruhlar Rentabelligi va
-                                    O'zlashtirish</h3>
-                                <p class="text-xs text-slate-500">Har bir guruhning oylik tushumi, qarzdorligi va
-                                    o'rtacha test ko'rsatkichi</p>
-                            </div>
-                            <button @click="chargeNewMonthAll()"
-                                class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm">
-                                📅 Yangi oy to'lovini hisoblash
-                            </button>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                            <template x-for="g in groups" :key="g.group_name">
-                                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
-                                    <div class="flex items-center justify-between">
-                                        <div>
-                                            <span
-                                                class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-extrabold"
-                                                x-text="g.group_name"></span>
-                                            <span class="ml-2 text-xs font-bold text-slate-500"
-                                                x-text="g.students_count + ' nafar o\'quvchi'"></span>
-                                        </div>
-                                        <span class="text-xs font-extrabold px-2.5 py-1 rounded-full"
-                                            :class="g.avg_percent >= 70 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
-                                            x-text="'O\'zlashtirish: ' + g.avg_percent + '%'"></span>
-                                    </div>
-
-                                    <div class="grid grid-cols-3 gap-2 text-xs pt-1 border-t border-slate-200/70">
-                                        <div>
-                                            <span class="text-[10px] text-slate-400 font-bold block">Kutilgan:</span>
-                                            <b class="text-slate-800" x-text="formatMoney(g.expected_revenue)"></b>
-                                        </div>
-                                        <div>
-                                            <span class="text-[10px] text-slate-400 font-bold block">Tushgan:</span>
-                                            <b class="text-emerald-600" x-text="formatMoney(g.collected_revenue)"></b>
-                                        </div>
-                                        <div>
-                                            <span class="text-[10px] text-slate-400 font-bold block">Qarz:</span>
-                                            <b class="text-rose-600" x-text="formatMoney(g.debt_amount)"></b>
-                                        </div>
-                                    </div>
-                                </div>
-                            </template>
-                        </div>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs text-slate-400 font-semibold">Tushgan Mablag' (Kassa)</div>
+                        <div class="text-2xl font-extrabold text-emerald-400 mt-1.5"
+                            x-text="formatMoney(kpis.collected_revenue || 0)"></div>
+                        <div class="text-xs text-slate-400 mt-1">Kutilgan jami: <span
+                                x-text="formatMoney(kpis.expected_revenue || 0)"></span></div>
                     </div>
-                </section>
-
-                <!-- =============================================================== -->
-                <!-- BO'LIM 2: 👨‍🏫 USTOZLAR VA OYLIK HISOB-KITOBI (PAYROLL)          -->
-                <!-- =============================================================== -->
-                <section x-show="activeTab === 'teachers'" x-cloak class="space-y-6">
-                    <div class="exec-card rounded-3xl p-5 sm:p-6 space-y-4">
-                        <div class="flex items-center justify-between flex-wrap gap-3">
-                            <div>
-                                <h3 class="font-extrabold text-base text-slate-900">👨‍🏫 Markaz Ustozlari va Maosh
-                                    (Ulush) Taqsimoti</h3>
-                                <p class="text-xs text-slate-500">Ustozni guruhga biriktiring — tizim uning foiz
-                                    ulushiga qarab oyligini avtomatik hisoblaydi</p>
-                            </div>
-                            <button @click="showTeacherModal = true"
-                                class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-md">
-                                ➕ Fan O'qituvchisini Qo'shish
-                            </button>
-                        </div>
-
-                        <div x-show="teachers.length === 0"
-                            class="p-8 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300">
-                            <p class="text-sm font-extrabold text-slate-700">Hali qo'shimcha fan o'qituvchilari
-                                biriktirilmagan</p>
-                            <p class="text-xs text-slate-500 mt-1">«➕ Fan O'qituvchisini Qo'shish» tugmasini bosib,
-                                ustozning guruhi va oylik foizini (masalan, 50%) kiriting.</p>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" x-show="teachers.length > 0">
-                            <template x-for="t in teachers" :key="t.id">
-                                <div class="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                                    <div class="flex items-start justify-between">
-                                        <div>
-                                            <h4 class="font-extrabold text-base text-slate-900" x-text="t.full_name">
-                                            </h4>
-                                            <p class="text-xs text-indigo-600 font-bold"
-                                                x-text="'Fan / Guruh: ' + t.subject"></p>
-                                            <span class="text-[11px] font-mono text-slate-400"
-                                                x-text="'Telegram ID: ' + t.teacher_telegram_id"></span>
-                                        </div>
-                                        <div class="flex items-center gap-2">
-                                            <span
-                                                class="px-2.5 py-1 rounded-xl bg-indigo-100 text-indigo-800 text-xs font-black"
-                                                x-text="t.salary_percent + '% ulush'"></span>
-                                            <button @click="deleteTeacher(t.id)"
-                                                class="p-1.5 rounded-lg bg-rose-50 text-rose-600 text-xs">🗑️</button>
-                                        </div>
-                                    </div>
-
-                                    <div
-                                        class="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-white border border-slate-200 text-xs">
-                                        <div>
-                                            <span class="text-[10px] text-slate-400 font-bold block">Ustozga
-                                                to'lanadigan maosh:</span>
-                                            <span class="text-sm font-black text-emerald-600"
-                                                x-text="formatMoney(t.salary_to_pay)"></span>
-                                        </div>
-                                        <div>
-                                            <span class="text-[10px] text-slate-400 font-bold block">100% yig'ilgandagi
-                                                maosh:</span>
-                                            <span class="text-sm font-bold text-slate-700"
-                                                x-text="formatMoney(t.salary_projected)"></span>
-                                        </div>
-                                    </div>
-
-                                    <div class="flex items-center justify-between text-xs text-slate-500 font-semibold">
-                                        <span>O'quvchilari: <b class="text-slate-800"
-                                                x-text="t.students_count + ' ta'"></b></span>
-                                        <span>Guruh o'zlashtirishi: <b class="text-indigo-600"
-                                                x-text="t.avg_mastery + '%'"></b></span>
-                                    </div>
-                                </div>
-                            </template>
-                        </div>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs text-slate-400 font-semibold">Markaz Sof Foydasi</div>
+                        <div class="text-2xl font-extrabold text-indigo-400 mt-1.5"
+                            x-text="formatMoney(kpis.center_net_profit || 0)"></div>
+                        <div class="text-xs text-slate-400 mt-1">Ustozlar maosh fondi: <span class="text-amber-300"
+                                x-text="formatMoney(kpis.teacher_payroll_fund || 0)"></span></div>
                     </div>
-                </section>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs text-slate-400 font-semibold">Jami Qarzdorlik</div>
+                        <div class="text-2xl font-extrabold text-rose-400 mt-1.5"
+                            x-text="formatMoney(kpis.total_debt || 0)"></div>
+                        <div class="text-xs text-rose-300 mt-1">Qarzdorlar: <b x-text="kpis.debtors_count || 0"></b>
+                            nafar o'quvchi</div>
+                    </div>
+                </div>
 
-                <!-- =============================================================== -->
-                <!-- BO'LIM 3: 🏆 MARKAZ UMUMIY REYTINGI VA QIZIL HUDUD               -->
-                <!-- =============================================================== -->
-                <section x-show="activeTab === 'rankings'" x-cloak class="space-y-6">
-
-                    <!-- Qizil hudud (Past o'zlashtirayotgan o'quvchilar) -->
-                    <div x-show="redZone.length > 0"
-                        class="exec-card rounded-3xl p-5 border-l-4 border-l-rose-600 bg-rose-50/30 space-y-3">
+                <!-- Guruhlar kesimida tushum va Qizil hudud -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <!-- Guruhlar tahlili -->
+                    <div class="glass-card p-6 rounded-3xl space-y-4">
                         <div class="flex items-center justify-between">
-                            <div>
-                                <span
-                                    class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-100 text-rose-800">🚨
-                                    Diqqat talab</span>
-                                <h3 class="font-extrabold text-sm sm:text-base text-slate-900 mt-1">
-                                    «Qizil hudud»dagi o'quvchilar (<span x-text="redZone.length"></span>)
-                                </h3>
-                                <p class="text-xs text-slate-500">Test ko'rsatkichi 55% dan past yoki dars qoldirayotgan
-                                    o'quvchilar</p>
-                            </div>
+                            <h3 class="font-extrabold text-white">📚 Guruhlar Samaradorligi va Tushumi</h3>
+                            <span class="text-xs text-slate-400" x-text="groups.length + ' ta guruh'"></span>
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            <template x-for="st in redZone" :key="st.id">
+                        <template x-if="groups.length === 0">
+                            <p class="text-xs text-slate-400 py-4">Hozircha guruhlar mavjud emas. «O'quvchilar»
+                                bo'limidan o'quvchi qo'shing.</p>
+                        </template>
+                        <div class="space-y-2.5">
+                            <template x-for="g in groups" :key="g.group_name">
                                 <div
-                                    class="p-3 rounded-2xl bg-white border border-rose-200 flex items-center justify-between text-xs">
+                                    class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 flex items-center justify-between">
                                     <div>
-                                        <p class="font-extrabold text-slate-900" x-text="st.full_name"></p>
-                                        <span class="text-[11px] text-slate-500" x-text="st.group_name"></span>
+                                        <div class="font-bold text-sm text-white" x-text="g.group_name"></div>
+                                        <div class="text-xs text-slate-400">
+                                            O'quvchi: <b class="text-white" x-text="g.students_count"></b> ta •
+                                            O'zlashtirish: <b class="text-emerald-400" x-text="g.avg_percent + '%'"></b>
+                                        </div>
                                     </div>
                                     <div class="text-right">
-                                        <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-700 font-extrabold block"
-                                            x-text="'Test: ' + st.avg_percent + '%'"></span>
-                                        <span class="text-[10px] text-slate-400 font-bold"
-                                            x-text="'Davomat: ' + st.attendance_rate + '%'"></span>
+                                        <div class="text-xs font-extrabold text-emerald-400"
+                                            x-text="formatMoney(g.collected_revenue)"></div>
+                                        <div class="text-[11px] text-rose-400" x-show="g.debt_amount > 0"
+                                            x-text="'Qarz: ' + formatMoney(g.debt_amount)"></div>
                                     </div>
                                 </div>
                             </template>
                         </div>
                     </div>
 
-                    <!-- Barcha O'quvchilarning Markaz Bo'yicha Global Reytingi -->
-                    <div class="exec-card rounded-3xl p-5 sm:p-6 space-y-4">
-                        <div class="flex items-center justify-between flex-wrap gap-3">
-                            <div>
-                                <h3 class="font-extrabold text-base text-slate-900">🏆 Markaz Bo'yicha O'quvchilar
-                                    Global Reytingi</h3>
-                                <p class="text-xs text-slate-500">Barcha topshirilgan imtihonlar o'rtacha bali va
-                                    davomat ko'rsatkichi bo'yicha</p>
-                            </div>
-                            <div class="flex gap-2">
-                                <select x-model="rankingGroupFilter"
-                                    class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-extrabold text-slate-700">
-                                    <option value="ALL">Barcha guruhlar</option>
-                                    <template x-for="g in groups" :key="g.group_name">
-                                        <option :value="g.group_name" x-text="g.group_name"></option>
-                                    </template>
-                                </select>
-                                <input type="text" x-model="rankingSearch" placeholder="🔍 O'quvchini qidirish..."
-                                    class="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold">
-                            </div>
+                    <!-- Qizil hudud (Xavf ostidagi o'quvchilar) -->
+                    <div class="glass-card p-6 rounded-3xl space-y-4">
+                        <div class="flex items-center justify-between">
+                            <h3 class="font-extrabold text-rose-400">🚨 Qizil Hudud (Past o'zlashtirish / Davomat)</h3>
+                            <span class="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-xs font-bold"
+                                x-text="redZone.length + ' nafar'"></span>
                         </div>
-
-                        <div class="space-y-2">
-                            <template x-for="st in filteredRankings" :key="st.id">
+                        <p class="text-xs text-slate-400">Test natijasi 55% dan past yoki davomati 70% dan tushib ketgan
+                            o'quvchilar nazorati:</p>
+                        <template x-if="redZone.length === 0">
+                            <div
+                                class="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 font-semibold">
+                                🎉 Barcha o'quvchilarning davomati va o'zlashtirishi me'yorda!
+                            </div>
+                        </template>
+                        <div class="space-y-2.5 max-h-72 overflow-y-auto">
+                            <template x-for="st in redZone" :key="st.id">
                                 <div
-                                    class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3">
-                                    <div class="flex items-center gap-3 min-w-0">
-                                        <div class="w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0"
-                                            :class="st.rank === 1 ? 'bg-amber-400 text-slate-950' : (st.rank === 2 ? 'bg-slate-300 text-slate-900' : (st.rank === 3 ? 'bg-amber-700 text-white' : 'bg-white border border-slate-200 text-slate-600'))"
-                                            x-text="st.rank"></div>
-                                        <div class="min-w-0">
-                                            <div class="flex items-center gap-1.5">
-                                                <p class="font-extrabold text-sm text-slate-900 truncate"
-                                                    x-text="st.full_name"></p>
-                                                <span
-                                                    class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-extrabold"
-                                                    x-text="st.group_name"></span>
-                                            </div>
-                                            <p class="text-[11px] text-slate-500 mt-0.5">
-                                                PIN: <b class="font-mono text-slate-700" x-text="st.unique_pin"></b> •
-                                                Testlar: <b x-text="st.exams_taken"></b> •
-                                                Davomat: <b class="text-emerald-600"
-                                                    x-text="st.attendance_rate + '%'"></b>
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    <div class="text-right shrink-0">
-                                        <p class="text-sm font-black text-indigo-600" x-text="st.avg_score + ' ball'">
-                                        </p>
-                                        <span class="text-[11px] font-extrabold"
-                                            :class="st.avg_percent >= 75 ? 'text-emerald-600' : (st.avg_percent >= 55 ? 'text-amber-600' : 'text-rose-600')"
-                                            x-text="st.avg_percent + '% o\'rtacha'"></span>
-                                    </div>
-                                </div>
-                            </template>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- =============================================================== -->
-                <!-- BO'LIM 4: 💳 QARZDORLAR KASSASI VA TO'LOV QABUL QILISH           -->
-                <!-- =============================================================== -->
-                <section x-show="activeTab === 'debtors'" x-cloak class="space-y-6">
-                    <div class="exec-card rounded-3xl p-5 sm:p-6 space-y-4">
-                        <div class="flex items-center justify-between flex-wrap gap-3">
-                            <div>
-                                <h3 class="font-extrabold text-base text-slate-900">💳 Markaz Qarzdorlari va Kassa
-                                    Nazorati</h3>
-                                <p class="text-xs text-slate-500">To'lov qabul qilinganda ota-onaga Telegram orqali
-                                    avtomatik kvitansiya yuboriladi</p>
-                            </div>
-                            <button @click="notifyAllDebtors()"
-                                class="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-sm">
-                                🔔 Barcha qarzdorlarga TG eslatma
-                            </button>
-                        </div>
-
-                        <div class="flex gap-2">
-                            <button @click="onlyDebtors = true" class="px-4 py-2 rounded-xl text-xs font-extrabold"
-                                :class="onlyDebtors ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-600'">
-                                🔴 Faqat qarzdorlar (<span x-text="kpis.debtors_count"></span>)
-                            </button>
-                            <button @click="onlyDebtors = false" class="px-4 py-2 rounded-xl text-xs font-extrabold"
-                                :class="!onlyDebtors ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'">
-                                Barcha o'quvchilar (<span x-text="kpis.total_students"></span>)
-                            </button>
-                        </div>
-
-                        <div class="space-y-2.5">
-                            <template x-for="st in filteredFinanceList" :key="st.id">
-                                <div class="p-4 rounded-2xl bg-slate-50 border flex items-center justify-between gap-3"
-                                    :class="st.debt_amount > 0 ? 'border-l-4 border-l-rose-500' : 'border-l-4 border-l-emerald-500'">
+                                    class="p-3.5 rounded-2xl bg-rose-950/30 border border-rose-500/30 flex items-center justify-between">
                                     <div>
-                                        <p class="font-extrabold text-sm text-slate-900" x-text="st.full_name"></p>
-                                        <p class="text-xs text-slate-500">
-                                            <span class="font-bold text-indigo-600" x-text="st.group_name"></span> •
-                                            Oylik: <b x-text="formatMoney(st.monthly_fee)"></b>
-                                        </p>
+                                        <div class="font-bold text-sm text-white" x-text="st.full_name"></div>
+                                        <div class="text-xs text-slate-400"
+                                            x-text="st.group_name + ' • PIN: ' + st.unique_pin"></div>
                                     </div>
-                                    <div class="flex items-center gap-2.5">
-                                        <span class="text-xs font-black"
-                                            :class="st.debt_amount > 0 ? 'text-rose-600' : 'text-emerald-600'"
-                                            x-text="st.debt_amount > 0 ? ('-' + formatMoney(st.debt_amount)) : 'To\'langan ✅'"></span>
-                                        <button @click="openPaymentModal(st)"
-                                            class="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold">
-                                            💵 To'lov
-                                        </button>
+                                    <div class="text-right text-xs">
+                                        <div class="font-bold text-rose-300">Test: <span
+                                                x-text="st.avg_percent + '%'"></span></div>
+                                        <div class="text-amber-300">Davomat: <span
+                                                x-text="st.attendance_rate + '%'"></span></div>
                                     </div>
                                 </div>
                             </template>
                         </div>
                     </div>
-                </section>
-
-            </main>
-        </div>
-    </div>
-
-    <!-- MODAL 1: USTOZ QO'SHISH -->
-    <div x-show="showTeacherModal" x-cloak
-        class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-        <div @click.away="showTeacherModal = false"
-            class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div class="flex items-center justify-between">
-                <h3 class="font-extrabold text-base text-slate-900">👨‍🏫 Fan O'qituvchisini Biriktirish</h3>
-                <button @click="showTeacherModal = false"
-                    class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-bold">✕</button>
+                </div>
             </div>
-            <div class="space-y-3">
-                <div>
-                    <label class="text-xs font-bold text-slate-500">Ustoz F.I.Sh *</label>
-                    <input type="text" x-model="teacherForm.full_name" placeholder="Masalan: Karimov Sardor"
-                        class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+
+            <!-- ==================== 2-TAB: USTOZLAR VA MAOSH (PAYROLL & KPI) ==================== -->
+            <div x-show="activeTab === 'teachers'" class="space-y-6">
+                <div class="glass-card p-6 rounded-3xl">
+                    <h3 class="font-extrabold text-white text-base mb-1">➕ Markazga fan o'qituvchisini biriktirish</h3>
+                    <p class="text-xs text-slate-400 mb-4">
+                        Ustozning Telegram ID raqami va guruh/fan nomini kiriting. Ustoz <b>@ZehnProoBot</b> Mini App'ga
+                        kirganda faqat o'z guruhini ko'radi va dars o'tadi.
+                    </p>
+                    <form @submit.prevent="addTeacher()" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                        <input type="text" x-model="newTeacher.full_name" required placeholder="Ustoz F.I.Sh *"
+                            class="px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                        <input type="text" x-model="newTeacher.subject" required
+                            placeholder="Fan / Guruh nomi (Matematika) *"
+                            class="px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                        <input type="number" x-model="newTeacher.teacher_telegram_id" required
+                            placeholder="Telegram ID (Masalan: 123456789) *"
+                            class="px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                        <div class="flex items-center bg-slate-900 border border-slate-700 rounded-xl px-3">
+                            <span class="text-xs text-slate-400 mr-2">Ulushi (%):</span>
+                            <input type="number" min="0" max="100" x-model="newTeacher.salary_percent" required
+                                class="w-full py-2.5 bg-transparent text-sm text-emerald-400 font-bold focus:outline-none">
+                        </div>
+                        <button type="submit"
+                            class="py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition">
+                            + Ustozni qo'shish
+                        </button>
+                    </form>
                 </div>
-                <div>
-                    <label class="text-xs font-bold text-slate-500">Biriktirilgan Guruh yoki Fan nomi *</label>
-                    <input type="text" x-model="teacherForm.subject" placeholder="Masalan: DTM-Matematika"
-                        class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold">
+
+                <div class="glass-card p-6 rounded-3xl overflow-x-auto">
+                    <h3 class="font-extrabold text-white mb-4">👨‍🏫 Ustozlar KPI va Oylik Maosh Hisoboti (Payroll)</h3>
+                    <table class="w-full text-left text-sm">
+                        <thead class="text-xs uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="py-3 px-3">Ustoz F.I.Sh</th>
+                                <th class="py-3 px-3">Fan / Guruh</th>
+                                <th class="py-3 px-3">Telegram ID</th>
+                                <th class="py-3 px-3">O'quvchilar</th>
+                                <th class="py-3 px-3">O'zlashtirish</th>
+                                <th class="py-3 px-3">Guruh Tushumi</th>
+                                <th class="py-3 px-3">Ustoz Oyligi (<span class="text-emerald-400">%</span>)</th>
+                                <th class="py-3 px-3 text-right">Amal</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-800/60">
+                            <template x-for="t in teachers" :key="t.id">
+                                <tr>
+                                    <td class="py-3.5 px-3 font-bold text-white" x-text="t.full_name"></td>
+                                    <td class="py-3.5 px-3 text-emerald-400 font-semibold" x-text="t.subject"></td>
+                                    <td class="py-3.5 px-3 font-mono text-xs text-indigo-300"
+                                        x-text="t.teacher_telegram_id"></td>
+                                    <td class="py-3.5 px-3" x-text="(t.students_count || 0) + ' nafar'"></td>
+                                    <td class="py-3.5 px-3 font-bold text-amber-300"
+                                        x-text="(t.avg_mastery || 0) + '%'"></td>
+                                    <td class="py-3.5 px-3 text-slate-300" x-text="formatMoney(t.group_collected || 0)">
+                                    </td>
+                                    <td class="py-3.5 px-3">
+                                        <div class="font-extrabold text-emerald-400"
+                                            x-text="formatMoney(t.salary_to_pay || 0)"></div>
+                                        <div class="text-[11px] text-slate-400"
+                                            x-text="'Stavka: ' + (t.salary_percent || 50) + '%'"></div>
+                                    </td>
+                                    <td class="py-3.5 px-3 text-right">
+                                        <button @click="removeTeacher(t.id)"
+                                            class="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-bold">
+                                            O'chirish
+                                        </button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
                 </div>
-                <div class="grid grid-cols-2 gap-2.5">
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Telegram ID *</label>
-                        <input type="number" x-model.number="teacherForm.teacher_telegram_id" placeholder="65432198"
-                            class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-mono font-semibold">
+            </div>
+
+            <!-- ==================== 3-TAB: O'QUVCHILAR VA DAVOMAT ==================== -->
+            <div x-show="activeTab === 'students'" class="space-y-6">
+                <!-- O'quvchi qo'shish va Ommaviy yuklash -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="glass-card p-5 rounded-3xl space-y-3">
+                        <h3 class="font-extrabold text-white text-sm">➕ Yangi o'quvchi qo'shish</h3>
+                        <form @submit.prevent="addSingleStudent()" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <input type="text" x-model="newStudent.full_name" required placeholder="F.I.Sh *"
+                                class="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+                            <input type="text" x-model="newStudent.group_name" required placeholder="Guruh nomi *"
+                                class="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+                            <input type="number" x-model="newStudent.monthly_fee" required
+                                placeholder="Oylik to'lov (so'm)"
+                                class="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+                            <button type="submit"
+                                class="sm:col-span-3 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs">
+                                + O'quvchini bazaga qo'shish (PIN-kod avtomatik beriladi)
+                            </button>
+                        </form>
                     </div>
-                    <div>
-                        <label class="text-xs font-bold text-slate-500">Oylik Ulushi (%)</label>
-                        <input type="number" x-model.number="teacherForm.salary_percent" min="1" max="100"
-                            class="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-black text-indigo-600">
+
+                    <div class="glass-card p-5 rounded-3xl space-y-3">
+                        <div class="flex items-center justify-between">
+                            <h3 class="font-extrabold text-white text-sm">📋 Ro'yxatni ommaviy yuklash (Bulk Import)
+                            </h3>
+                            <button @click="notifyAbsentParents()"
+                                class="px-3 py-1.5 rounded-xl bg-amber-500/20 text-amber-300 text-xs font-bold hover:bg-amber-500/30">
+                                🔔 Kelmaganlar ota-onasiga xabar yuborish
+                            </button>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <textarea x-model="bulkImport.names_text" rows="2"
+                                placeholder="Har bir qatorga 1 tadan F.I.Sh yozing..."
+                                class="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"></textarea>
+                            <div class="space-y-2">
+                                <input type="text" x-model="bulkImport.group_name" placeholder="Guruh nomi"
+                                    class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+                                <button @click="submitBulkImport()"
+                                    class="w-full py-2 rounded-xl bg-indigo-500 text-white font-bold text-xs">
+                                    📥 Ro'yxatni yuklash
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <button @click="saveTeacher()"
-                    class="w-full py-3.5 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm shadow-lg shadow-indigo-600/25">
-                    ✅ Ustozni Markazga Qo'shish
-                </button>
-            </div>
-        </div>
-    </div>
 
-    <!-- MODAL 2: KASSA TO'LOV QABUL QILISH -->
-    <div x-show="payingStudent" x-cloak
-        class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-        <div @click.away="payingStudent = null"
-            class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div class="flex items-center justify-between">
-                <div>
-                    <span class="text-[10px] font-extrabold uppercase text-indigo-600">Markaz Kassasi</span>
-                    <h3 class="font-extrabold text-base text-slate-900" x-text="payingStudent?.full_name"></h3>
+                <!-- Qidiruv va Filtr -->
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <input type="text" x-model="studentSearch" placeholder="🔍 O'quvchi ismi, guruhi yoki PIN-kodi..."
+                        class="w-full sm:w-80 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                    <div class="flex items-center gap-2">
+                        <input type="date" x-model="attendanceDate" @change="loadTeacherData()"
+                            class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white">
+                        <button @click="markAllPresent()"
+                            class="px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-bold">
+                            ✅ Barchani keldi qilish
+                        </button>
+                    </div>
                 </div>
-                <button @click="payingStudent = null"
-                    class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-bold">✕</button>
-            </div>
-            <div class="space-y-3">
-                <div>
-                    <label class="text-xs font-bold text-slate-500">Qabul qilinayotgan to'lov summasi (so'm)</label>
-                    <input type="number" x-model.number="payAmount" step="10000"
-                        class="w-full mt-1 px-4 py-3 rounded-2xl bg-slate-50 border border-slate-300 text-lg font-black text-emerald-600">
-                </div>
-                <button @click="submitPayment()"
-                    class="w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/25">
-                    💵 To'lovni Tasdiqlash va Kvitansiya Yuborish
-                </button>
-            </div>
-        </div>
-    </div>
 
-    <!-- MOBILE BOTTOM DOCK (Telefonda ko'rinadi) -->
-    <nav class="lg:hidden fixed bottom-3 inset-x-3 z-40 max-w-md mx-auto glass-dock rounded-3xl p-1.5 text-white">
-        <div class="grid grid-cols-4 gap-1">
-            <button @click="activeTab = 'overview'"
-                class="py-2 rounded-2xl flex flex-col items-center justify-center transition"
-                :class="activeTab === 'overview' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400'">
-                <span class="text-base leading-none">📊</span>
-                <span class="text-[10px] font-extrabold mt-1">Moliya</span>
-            </button>
-            <button @click="activeTab = 'teachers'"
-                class="py-2 rounded-2xl flex flex-col items-center justify-center transition"
-                :class="activeTab === 'teachers' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400'">
-                <span class="text-base leading-none">👨‍🏫</span>
-                <span class="text-[10px] font-extrabold mt-1">Ustozlar</span>
-            </button>
-            <button @click="activeTab = 'rankings'"
-                class="py-2 rounded-2xl flex flex-col items-center justify-center transition"
-                :class="activeTab === 'rankings' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400'">
-                <span class="text-base leading-none">🏆</span>
-                <span class="text-[10px] font-extrabold mt-1">Reyting</span>
-            </button>
-            <button @click="activeTab = 'debtors'"
-                class="py-2 rounded-2xl flex flex-col items-center justify-center transition relative"
-                :class="activeTab === 'debtors' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400'">
-                <span x-show="kpis.debtors_count > 0"
-                    class="absolute top-1 right-3 w-2 h-2 rounded-full bg-rose-500"></span>
-                <span class="text-base leading-none">💳</span>
-                <span class="text-[10px] font-extrabold mt-1">Kassa</span>
-            </button>
-        </div>
-    </nav>
+                <div class="glass-card p-6 rounded-3xl overflow-x-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="text-xs uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="py-3 px-2">#</th>
+                                <th class="py-3 px-3">F.I.Sh va Ota-ona Bot</th>
+                                <th class="py-3 px-3">Guruh</th>
+                                <th class="py-3 px-3">PIN-kod</th>
+                                <th class="py-3 px-3">Bugungi Davomat</th>
+                                <th class="py-3 px-3">O'rtacha Ball</th>
+                                <th class="py-3 px-3 text-right">Amal</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-800/60">
+                            <template x-for="(s, idx) in filteredStudents()" :key="s.id">
+                                <tr>
+                                    <td class="py-3 px-2 text-xs text-slate-400" x-text="idx + 1"></td>
+                                    <td class="py-3 px-3">
+                                        <div class="font-bold text-white" x-text="s.full_name"></div>
+                                        <span class="text-[11px]"
+                                            :class="s.parent_linked ? 'text-emerald-400' : 'text-slate-500'"
+                                            x-text="s.parent_linked ? '🤖 Ota-ona botga ulangan' : 'Ota-ona ulanmagan'"></span>
+                                    </td>
+                                    <td class="py-3 px-3 text-slate-300" x-text="s.group_name"></td>
+                                    <td class="py-3 px-3 font-mono text-xs text-amber-300 font-bold"
+                                        x-text="s.unique_pin"></td>
+                                    <td class="py-3 px-3">
+                                        <div
+                                            class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-800 gap-1">
+                                            <button @click="markAttendance(s.id, 'present')"
+                                                :class="s.attendance_today === 'present' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400'"
+                                                class="px-2 py-1 rounded-lg text-xs">Keldi</button>
+                                            <button @click="markAttendance(s.id, 'late')"
+                                                :class="s.attendance_today === 'late' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400'"
+                                                class="px-2 py-1 rounded-lg text-xs">Kech</button>
+                                            <button @click="markAttendance(s.id, 'absent')"
+                                                :class="s.attendance_today === 'absent' ? 'bg-rose-500 text-white font-bold' : 'text-slate-400'"
+                                                class="px-2 py-1 rounded-lg text-xs">Yo'q</button>
+                                        </div>
+                                    </td>
+                                    <td class="py-3 px-3 font-bold text-emerald-400"
+                                        x-text="(s.avg_percent || 0) + '%'"></td>
+                                    <td class="py-3 px-3 text-right">
+                                        <button @click="deleteStudent(s.id)"
+                                            class="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 text-xs">O'chirish</button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- ==================== 4-TAB: MOLIYA VA KASSA ==================== -->
+            <div x-show="activeTab === 'finance'" class="space-y-6">
+                <div class="flex flex-wrap items-center justify-between gap-3 glass-card p-5 rounded-3xl">
+                    <div>
+                        <h3 class="font-extrabold text-white text-base">💳 Oylik To'lovlar va Kvitansiyalar Boshqaruvi
+                        </h3>
+                        <p class="text-xs text-slate-400">To'lov kiritilgan zahoti ota-onaning Telegramiga rasmiy
+                            elektron kvitansiya boradi.</p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <button @click="chargeGroupMonthlyFee()"
+                            class="px-4 py-2.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
+                            ➕ Barchaga yangi oy to'lovini yozish
+                        </button>
+                        <button @click="notifyAllDebtors()"
+                            class="px-4 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-extrabold">
+                            📢 Qarzdorlar ota-onasiga eslatma yuborish
+                        </button>
+                    </div>
+                </div>
+
+                <div class="glass-card p-6 rounded-3xl overflow-x-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="text-xs uppercase text-slate-400 border-b border-slate-800">
+                            <tr>
+                                <th class="py-3 px-3">O'quvchi</th>
+                                <th class="py-3 px-3">Guruh</th>
+                                <th class="py-3 px-3">Oylik Tarif</th>
+                                <th class="py-3 px-3">Joriy Qarz</th>
+                                <th class="py-3 px-3">Oxirgi To'lov</th>
+                                <th class="py-3 px-3 text-right">To'lov Qabul Qilish</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-800/60">
+                            <template x-for="s in filteredStudents()" :key="s.id">
+                                <tr>
+                                    <td class="py-3.5 px-3 font-bold text-white" x-text="s.full_name"></td>
+                                    <td class="py-3.5 px-3 text-slate-300" x-text="s.group_name"></td>
+                                    <td class="py-3.5 px-3 text-slate-300" x-text="formatMoney(s.monthly_fee)"></td>
+                                    <td class="py-3.5 px-3">
+                                        <span class="px-2.5 py-1 rounded-lg text-xs font-extrabold"
+                                            :class="(s.debt_amount || 0) > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'"
+                                            x-text="(s.debt_amount || 0) > 0 ? formatMoney(s.debt_amount) : 'Qarz yo\'q'"></span>
+                                    </td>
+                                    <td class="py-3.5 px-3 text-xs text-slate-400"
+                                        x-text="s.last_payment_date ? (formatMoney(s.last_payment_amount) + ' (' + s.last_payment_date + ')') : '—'">
+                                    </td>
+                                    <td class="py-3.5 px-3 text-right">
+                                        <button @click="promptPayment(s)"
+                                            class="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs">
+                                            💵 To'lov kiritish
+                                        </button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- ==================== 5-TAB: IMTIHONLAR VA PDF RENTGEN ==================== -->
+            <div x-show="activeTab === 'exams'" class="space-y-6">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <template x-for="ex in exams" :key="ex.id">
+                        <div class="glass-card p-6 rounded-3xl space-y-4">
+                            <div class="flex items-start justify-between">
+                                <div>
+                                    <span
+                                        class="px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[10px] font-extrabold uppercase"
+                                        x-text="ex.scoring_type.toUpperCase() + ' MODELI'"></span>
+                                    <h3 class="text-lg font-extrabold text-white mt-1" x-text="ex.title"></h3>
+                                    <p class="text-xs text-slate-400"
+                                        x-text="ex.subject + ' • ' + ex.total_questions + ' ta savol • Tekshirildi: ' + (ex.checked_count || 0) + ' ta'">
+                                    </p>
+                                </div>
+                                <a :href="miniAppUrl()" target="_blank"
+                                    class="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs">
+                                    ⚡ Speed-Pad
+                                </a>
+                            </div>
+                            <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-800/80">
+                                <a :href="'/api/teacher/exams/' + ex.id + '/ranking-pdf' + pdfAuthQuery()"
+                                    target="_blank"
+                                    class="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold">
+                                    📊 Guruh Reyting PDF
+                                </a>
+                                <button @click="publishExamTelegram(ex.id)"
+                                    class="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold">
+                                    🚀 Ota-onalarga Bilim Rentgeni PDF yuborish
+                                </button>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- ==================== 6-TAB: WEB + BOT SINXRON SOZLAMALARI ==================== -->
+            <div x-show="activeTab === 'settings'" class="max-w-2xl space-y-6">
+                <div class="glass-card p-6 rounded-3xl space-y-4">
+                    <h3 class="font-extrabold text-white text-lg">🔗 Web-Portal va Telegram Mini App Sinxronizatsiyasi
+                    </h3>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Rahbar Telegram ID raqamini kiritsangiz, <b>@ZehnProoBot</b> Mini App'ga kirganingizda ham
+                        Markaz Direktori sifatida barcha o'qituvchilar, moliya va analitikani boshqara olasiz.
+                    </p>
+                    <form @submit.prevent="saveSyncSettings()" class="space-y-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Markaz / Ustoz
+                                    nomi</label>
+                                <input type="text" x-model="syncForm.name" required
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Telefon raqam</label>
+                                <input type="text" x-model="syncForm.phone"
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Web Login</label>
+                                <input type="text" x-model="syncForm.login" required
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Rahbar Telegram ID
+                                    raqami</label>
+                                <input type="text" x-model="syncForm.owner_telegram_id" placeholder="Masalan: 395078025"
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-emerald-500/50 text-sm text-white">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Hisob turi (Rol)</label>
+                                <select x-model="syncForm.plan_type"
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                                    <option value="enterprise">🏢 O'quv Markazi (Enterprise)</option>
+                                    <option value="pro">👨‍🏫 Mustaqil Ustoz (Pro)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-400 mb-1">Yangi Parol
+                                    (ixtiyoriy)</label>
+                                <input type="password" x-model="syncForm.new_password"
+                                    placeholder="O'zgartirish uchun kiriting"
+                                    class="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white">
+                            </div>
+                        </div>
+                        <button type="submit" :disabled="loading"
+                            class="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-extrabold text-sm shadow-lg">
+                            💾 Saqlash va Bot bilan Sinxronlash
+                        </button>
+                    </form>
+                </div>
+            </div>
+
+        </main>
+    </div>
 
     <script>
-        function centerExecutiveApp() {
+        function centerErpApp() {
             return {
+                isAuthenticated: false,
+                authMode: 'login',
                 activeTab: 'overview',
+                loading: false,
+                token: localStorage.getItem('zehnpro_center_token') || '',
+                tgId: '',
+                tgSig: '',
+                studentSearch: '',
+                attendanceDate: new Date().toISOString().slice(0, 10),
                 toast: { show: false, message: '', type: 'success' },
-                center: {},
-                kpis: {
-                    total_students: 0, total_groups: 0, total_teachers: 0, total_exams: 0,
-                    expected_revenue: 0, collected_revenue: 0, total_debt: 0, debtors_count: 0,
-                    teacher_payroll_fund: 0, center_net_profit: 0
-                },
+
+                loginForm: { login: '', password: '' },
+                regForm: { name: '', phone: '+998', login: '', password: '', account_type: 'enterprise', owner_telegram_id: '' },
+                syncForm: { name: '', phone: '', login: '', owner_telegram_id: '', plan_type: 'enterprise', new_password: '' },
+                newTeacher: { full_name: '', subject: '', teacher_telegram_id: '', salary_percent: 50 },
+                newStudent: { full_name: '', group_name: 'Asosiy guruh', monthly_fee: 300000 },
+                bulkImport: { names_text: '', group_name: 'Asosiy guruh' },
+
+                centerInfo: {},
+                kpis: {},
                 groups: [],
                 teachers: [],
-                rankings: [],
+                students: [],
                 redZone: [],
+                exams: [],
 
-                rankingGroupFilter: 'ALL',
-                rankingSearch: '',
-                onlyDebtors: true,
-
-                showTeacherModal: false,
-                teacherForm: { full_name: '', subject: 'DTM-Matematika', teacher_telegram_id: '', salary_percent: 50 },
-
-                payingStudent: null,
-                payAmount: 300000,
-
-                get filteredRankings() {
-                    const q = this.rankingSearch.trim().toLowerCase();
-                    return this.rankings.filter(st => {
-                        const matchGrp = this.rankingGroupFilter === 'ALL' || st.group_name === this.rankingGroupFilter;
-                        const matchQ = !q || st.full_name.toLowerCase().includes(q) || st.unique_pin.includes(q);
-                        return matchGrp && matchQ;
-                    });
-                },
-
-                get filteredFinanceList() {
-                    return this.rankings.filter(st => !this.onlyDebtors || st.debt_amount > 0);
-                },
-
-                formatMoney(val) {
-                    return Number(val || 0).toLocaleString('uz-UZ') + " so'm";
-                },
-
-                notify(message, type = 'success') {
+                showToast(message, type = 'success') {
                     this.toast = { show: true, message, type };
-                    setTimeout(() => { this.toast.show = false; }, 3200);
+                    setTimeout(() => { this.toast.show = false; }, 3500);
                 },
 
-                getActiveTgId() {
+                isEnterprise() {
+                    return String(this.centerInfo.plan_type || 'enterprise').toLowerCase() === 'enterprise';
+                },
+
+                pageTitle() {
+                    const map = {
+                        overview: '📊 Markaz Executive Analitikasi',
+                        teachers: '👨‍🏫 Ustozlar KPI va Maosh Fondi (Payroll)',
+                        students: '🎓 O\'quvchilar va Kunlik Davomat',
+                        finance: '💳 Kassa, To\'lovlar va Qarzdorlar',
+                        exams: '⚡ Imtihonlar va Bilim Rentgeni PDF',
+                        settings: '⚙️ Web + Telegram Mini App Sinxronizatsiyasi'
+                    };
+                    return map[this.activeTab] || 'Boshqaruv Portali';
+                },
+
+                apiHeaders() {
+                    const h = { 'Content-Type': 'application/json' };
+                    if (this.token) h['Authorization'] = 'Bearer ' + this.token;
+                    if (this.tgId) h['X-Telegram-Id'] = String(this.tgId);
+                    if (this.tgSig) h['X-Telegram-Sig'] = String(this.tgSig);
+                    return h;
+                },
+
+                pdfAuthQuery() {
+                    const p = new URLSearchParams();
+                    if (this.tgId) p.set('tg_id', this.tgId);
+                    if (this.tgSig) p.set('tg_sig', this.tgSig);
+                    const q = p.toString();
+                    return q ? ('?' + q) : '';
+                },
+
+                miniAppUrl() {
+                    const p = new URLSearchParams();
+                    if (this.tgId) p.set('tg_id', this.tgId);
+                    if (this.tgSig) p.set('tg_sig', this.tgSig);
+                    const q = p.toString();
+                    return '/webapp' + (q ? '?' + q : '');
+                },
+
+                async init() {
                     const urlParams = new URLSearchParams(window.location.search);
-                    const urlTgId = urlParams.get('tg_id');
-                    const urlTgSig = urlParams.get('tg_sig');
-                    const urlTgName = urlParams.get('tg_name');
-                    if (urlTgId && /^\d+$/.test(urlTgId)) {
-                        localStorage.setItem('zp_tg_id', urlTgId);
-                        if (urlTgSig) localStorage.setItem('zp_tg_sig', urlTgSig);
-                        if (urlTgName) localStorage.setItem('zp_tg_name', urlTgName);
+                    if (urlParams.get('mode') === 'register') this.authMode = 'register';
+                    if (urlParams.get('tg_id')) this.tgId = urlParams.get('tg_id');
+                    if (urlParams.get('tg_sig')) this.tgSig = urlParams.get('tg_sig');
+
+                    const saved = localStorage.getItem('zehnpro_center_info');
+                    if (saved) {
+                        try {
+                            this.centerInfo = JSON.parse(saved);
+                            if (!this.tgId && this.centerInfo.owner_telegram_id) this.tgId = String(this.centerInfo.owner_telegram_id);
+                            if (!this.tgSig && this.centerInfo.tg_sig) this.tgSig = this.centerInfo.tg_sig;
+                        } catch (e) { }
                     }
-                    const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
-                    if (tgUser && tgUser.id) {
-                        localStorage.setItem('zp_tg_id', String(tgUser.id));
-                        return String(tgUser.id);
+
+                    if (this.token || (this.tgId && this.tgSig)) {
+                        await this.loadAllData(true);
                     }
-                    return urlTgId || localStorage.getItem('zp_tg_id') || null;
                 },
 
-                getActiveTgSig() {
-                    const urlParams = new URLSearchParams(window.location.search);
-                    return urlParams.get('tg_sig') || localStorage.getItem('zp_tg_sig') || '';
-                },
-
-                getScannerUrl() {
-                    const uid = this.getActiveTgId();
-                    const sig = this.getActiveTgSig();
-                    return uid ? `/webapp?tg_id=${uid}&tg_sig=${sig}` : '/webapp';
-                },
-
-                getRequestHeaders() {
-                    const headers = { 'Content-Type': 'application/json' };
-                    const activeTgId = this.getActiveTgId();
-                    const activeTgSig = this.getActiveTgSig();
-                    if (window.Telegram?.WebApp?.initData) {
-                        headers['X-Telegram-Init-Data'] = window.Telegram.WebApp.initData;
-                    }
-                    if (activeTgId) {
-                        headers['X-Telegram-Id'] = String(activeTgId);
-                        if (activeTgSig) headers['X-Telegram-Sig'] = activeTgSig;
-                        const savedName = localStorage.getItem('zp_tg_name') || 'Markaz';
-                        headers['X-Telegram-Name'] = savedName.replace(/[^\x20-\x7E]/g, '') || 'Markaz';
-                    } else {
-                        headers['X-Demo-Mode'] = 'true';
-                    }
-                    return headers;
-                },
-                async initPortal() {
-                    if (window.Telegram?.WebApp) {
-                        window.Telegram.WebApp.expand();
-                        window.Telegram.WebApp.ready();
-                    }
-                    await this.loadCenterData();
-                },
-
-                async loadCenterData() {
-                    const res = await fetch('/api/center/dashboard', { headers: this.getRequestHeaders() });
-                    if (res.ok) {
+                async submitLogin() {
+                    this.loading = true;
+                    try {
+                        const res = await fetch('/api/auth/login', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(this.loginForm)
+                        });
                         const data = await res.json();
-                        this.center = data.center;
-                        this.kpis = data.kpis;
-                        this.groups = data.groups;
-                        this.teachers = data.teachers;
-                        this.rankings = data.rankings;
-                        this.redZone = data.red_zone;
+                        if (!res.ok) throw new Error(data.detail || 'Login yoki parol xato!');
+                        if (data.role === 'superadmin') {
+                            window.location.href = '/superadmin';
+                            return;
+                        }
+                        this.saveSession(data);
+                        await this.loadAllData();
+                        this.showToast('Xush kelibsiz, ' + data.name + '!');
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    } finally {
+                        this.loading = false;
                     }
                 },
 
-                async saveTeacher() {
-                    const res = await fetch('/api/center/teachers', {
+                async submitRegister() {
+                    this.loading = true;
+                    try {
+                        const res = await fetch('/api/auth/register', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(this.regForm)
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Ro\'yxatdan o\'tishda xatolik!');
+                        this.saveSession(data);
+                        await this.loadAllData();
+                        this.showToast('Tabriklaymiz! Markaz kabineti ochildi.');
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    } finally {
+                        this.loading = false;
+                    }
+                },
+
+                saveSession(data) {
+                    this.token = data.access_token || '';
+                    this.tgId = data.owner_telegram_id ? String(data.owner_telegram_id) : '';
+                    this.tgSig = data.tg_sig || '';
+                    this.centerInfo = {
+                        id: data.center_id,
+                        name: data.name,
+                        login: data.login,
+                        phone: data.phone,
+                        plan_type: data.plan_type || 'enterprise',
+                        owner_telegram_id: data.owner_telegram_id,
+                        tg_sig: data.tg_sig
+                    };
+                    localStorage.setItem('zehnpro_center_token', this.token);
+                    localStorage.setItem('zehnpro_center_info', JSON.stringify(this.centerInfo));
+                    this.isAuthenticated = true;
+                },
+
+                async loadAllData(silent = false) {
+                    try {
+                        const [cRes, tRes] = await Promise.all([
+                            fetch('/api/center/dashboard', { headers: this.apiHeaders() }),
+                            fetch('/api/teacher/dashboard-data?att_date=' + this.attendanceDate, { headers: this.apiHeaders() })
+                        ]);
+                        if (!cRes.ok) {
+                            if (!silent) this.showToast('Sessiya muddati tugadi, qayta kiring', 'error');
+                            this.isAuthenticated = false;
+                            return;
+                        }
+                        const cData = await cRes.json();
+                        const tData = tRes.ok ? await tRes.json() : {};
+
+                        this.isAuthenticated = true;
+                        this.centerInfo = { ...this.centerInfo, ...(cData.center || {}) };
+                        this.kpis = cData.kpis || {};
+                        this.groups = cData.groups || [];
+                        this.teachers = cData.teachers || [];
+                        this.redZone = cData.red_zone || [];
+                        this.exams = tData.exams || [];
+
+                        // O'quvchilarning davomat va reyting ma'lumotlarini birlashtirish
+                        const rankMap = {};
+                        (cData.rankings || []).forEach(r => { rankMap[r.id] = r; });
+                        const rawStudents = tData.students || cData.rankings || [];
+                        this.students = rawStudents.map(s => ({
+                            ...(rankMap[s.id] || {}),
+                            ...s
+                        }));
+
+                        this.syncForm = {
+                            name: this.centerInfo.name || '',
+                            phone: this.centerInfo.phone || '',
+                            login: this.centerInfo.login || '',
+                            owner_telegram_id: this.centerInfo.owner_telegram_id || this.tgId || '',
+                            plan_type: String(this.centerInfo.plan_type || 'enterprise').toLowerCase(),
+                            new_password: ''
+                        };
+                    } catch (e) {
+                        if (!silent) this.showToast('Ma\'lumotlarni yuklashda xatolik', 'error');
+                    }
+                },
+
+                async loadTeacherData() {
+                    await this.loadAllData(true);
+                },
+
+                async addTeacher() {
+                    try {
+                        const res = await fetch('/api/center/teachers', {
+                            method: 'POST',
+                            headers: this.apiHeaders(),
+                            body: JSON.stringify({
+                                full_name: this.newTeacher.full_name,
+                                subject: this.newTeacher.subject,
+                                teacher_telegram_id: Number(this.newTeacher.teacher_telegram_id),
+                                salary_percent: Number(this.newTeacher.salary_percent || 50)
+                            })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Xatolik');
+                        this.newTeacher = { full_name: '', subject: '', teacher_telegram_id: '', salary_percent: 50 };
+                        await this.loadAllData(true);
+                        this.showToast(data.message || 'Ustoz biriktirildi!');
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    }
+                },
+
+                async removeTeacher(id) {
+                    if (!confirm('Ushbu o\'qituvchini markaz ro\'yxatidan o\'chirasizmi?')) return;
+                    const res = await fetch('/api/center/teachers/' + id, { method: 'DELETE', headers: this.apiHeaders() });
+                    if (res.ok) {
+                        await this.loadAllData(true);
+                        this.showToast('O\'qituvchi o\'chirildi');
+                    }
+                },
+
+                async addSingleStudent() {
+                    try {
+                        const res = await fetch('/api/teacher/students', {
+                            method: 'POST',
+                            headers: this.apiHeaders(),
+                            body: JSON.stringify({
+                                full_name: this.newStudent.full_name,
+                                group_name: this.newStudent.group_name,
+                                monthly_fee: Number(this.newStudent.monthly_fee || 300000),
+                                debt_amount: 0
+                            })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Xatolik');
+                        this.newStudent.full_name = '';
+                        await this.loadAllData(true);
+                        this.showToast('O\'quvchi qo\'shildi! PIN: ' + data.student.unique_pin);
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    }
+                },
+
+                async submitBulkImport() {
+                    if (!this.bulkImport.names_text.trim()) return;
+                    try {
+                        const res = await fetch('/api/teacher/students/bulk-import', {
+                            method: 'POST',
+                            headers: this.apiHeaders(),
+                            body: JSON.stringify({
+                                names_text: this.bulkImport.names_text,
+                                group_name: this.bulkImport.group_name || 'Asosiy guruh',
+                                monthly_fee: 300000
+                            })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Xatolik');
+                        this.bulkImport.names_text = '';
+                        await this.loadAllData(true);
+                        this.showToast(data.added_count + ' nafar o\'quvchi bazaga yuklandi!');
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    }
+                },
+
+                async deleteStudent(id) {
+                    if (!confirm('O\'quvchini o\'chirasizmi?')) return;
+                    const res = await fetch('/api/teacher/students/' + id, { method: 'DELETE', headers: this.apiHeaders() });
+                    if (res.ok) {
+                        await this.loadAllData(true);
+                        this.showToast('O\'quvchi o\'chirildi');
+                    }
+                },
+
+                async markAttendance(studentId, status) {
+                    const res = await fetch('/api/teacher/attendance/mark', {
                         method: 'POST',
-                        headers: this.getRequestHeaders(),
-                        body: JSON.stringify(this.teacherForm)
+                        headers: this.apiHeaders(),
+                        body: JSON.stringify({ student_id: studentId, att_date: this.attendanceDate, status })
                     });
                     if (res.ok) {
-                        this.showTeacherModal = false;
-                        this.teacherForm = { full_name: '', subject: '', teacher_telegram_id: '', salary_percent: 50 };
-                        this.notify("Ustoz markazga muvaffaqiyatli biriktirildi!");
-                        await this.loadCenterData();
-                    } else {
-                        const err = await res.json();
-                        this.notify(err.detail || "Xatolik", "error");
+                        const st = this.students.find(x => x.id === studentId);
+                        if (st) st.attendance_today = status;
                     }
                 },
 
-                async deleteTeacher(id) {
-                    if (!confirm("Ustozni markaz ro'yxatidan o'chirasizmi?")) return;
-                    await fetch(`/api/center/teachers/${id}`, {
-                        method: 'DELETE',
-                        headers: this.getRequestHeaders()
-                    });
-                    await this.loadCenterData();
-                },
-
-                openPaymentModal(st) {
-                    this.payingStudent = st;
-                    this.payAmount = st.debt_amount > 0 ? st.debt_amount : st.monthly_fee;
-                },
-
-                async submitPayment() {
-                    if (!this.payingStudent) return;
-                    const res = await fetch(`/api/teacher/students/${this.payingStudent.id}/payment`, {
+                async markAllPresent() {
+                    const res = await fetch('/api/teacher/attendance/mark-all', {
                         method: 'POST',
-                        headers: this.getRequestHeaders(),
-                        body: JSON.stringify({ action: 'pay', amount: this.payAmount })
+                        headers: this.apiHeaders(),
+                        body: JSON.stringify({ att_date: this.attendanceDate, group_name: 'ALL', status: 'present' })
                     });
                     if (res.ok) {
-                        this.payingStudent = null;
-                        this.notify("To'lov qabul qilindi va kvitansiya yuborildi!");
-                        await this.loadCenterData();
+                        await this.loadAllData(true);
+                        this.showToast('Barcha o\'quvchilar keldi deb belgilandi!');
                     }
                 },
 
-                async chargeNewMonthAll() {
-                    if (!confirm("Barcha guruh o'quvchilariga yangi oy to'lovini hisoblaymizmi?")) return;
+                async notifyAbsentParents() {
+                    const res = await fetch('/api/teacher/attendance/notify-absent', {
+                        method: 'POST',
+                        headers: this.apiHeaders(),
+                        body: JSON.stringify({ att_date: this.attendanceDate })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message || 'Xabarlar yuborildi!');
+                },
+
+                async promptPayment(student) {
+                    const raw = prompt(student.full_name + ' uchun qabul qilingan to\'lov summasini kiriting (so\'m):', student.debt_amount || student.monthly_fee || 300000);
+                    if (!raw || isNaN(Number(raw))) return;
+                    const res = await fetch('/api/teacher/students/' + student.id + '/payment', {
+                        method: 'POST',
+                        headers: this.apiHeaders(),
+                        body: JSON.stringify({ action: 'pay', amount: Number(raw) })
+                    });
+                    if (res.ok) {
+                        await this.loadAllData(true);
+                        this.showToast('To\'lov saqlandi va ota-onaga kvitansiya yuborildi!');
+                    }
+                },
+
+                async chargeGroupMonthlyFee() {
+                    if (!confirm('Barcha o\'quvchilarga yangi oy to\'lovi hisoblansinmi?')) return;
                     const res = await fetch('/api/teacher/finance/charge-group', {
                         method: 'POST',
-                        headers: this.getRequestHeaders(),
+                        headers: this.apiHeaders(),
                         body: JSON.stringify({ group_name: 'ALL' })
                     });
+                    const data = await res.json();
                     if (res.ok) {
-                        this.notify("Barcha guruhlarga yangi oy to'lovi yozildi!");
-                        await this.loadCenterData();
+                        await this.loadAllData(true);
+                        this.showToast(data.message || 'Oylik to\'lov yozildi!');
                     }
                 },
 
                 async notifyAllDebtors() {
                     const res = await fetch('/api/teacher/finance/notify-debtors', {
                         method: 'POST',
-                        headers: this.getRequestHeaders()
+                        headers: this.apiHeaders()
                     });
-                    if (res.ok) {
+                    const data = await res.json();
+                    this.showToast(data.message || 'Qarzdorlarga eslatma yuborildi!');
+                },
+
+                async publishExamTelegram(examId) {
+                    const res = await fetch('/api/teacher/exams/' + examId + '/publish-telegram', {
+                        method: 'POST',
+                        headers: this.apiHeaders()
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message || 'Ota-onalarga PDF yuborildi!');
+                },
+
+                async saveSyncSettings() {
+                    this.loading = true;
+                    try {
+                        const res = await fetch('/api/auth/sync-account', {
+                            method: 'POST',
+                            headers: this.apiHeaders(),
+                            body: JSON.stringify(this.syncForm)
+                        });
                         const data = await res.json();
-                        this.notify(data.message);
+                        if (!res.ok) throw new Error(data.detail || 'Xatolik');
+                        if (data.center) {
+                            this.centerInfo = { ...this.centerInfo, ...data.center };
+                            this.tgId = data.center.owner_telegram_id ? String(data.center.owner_telegram_id) : '';
+                            this.tgSig = data.center.tg_sig || this.tgSig;
+                            localStorage.setItem('zehnpro_center_info', JSON.stringify(this.centerInfo));
+                        }
+                        this.syncForm.new_password = '';
+                        await this.loadAllData(true);
+                        this.showToast('Sinxronizatsiya muvaffaqiyatli saqlandi!');
+                    } catch (e) {
+                        this.showToast(e.message, 'error');
+                    } finally {
+                        this.loading = false;
                     }
+                },
+
+                filteredStudents() {
+                    const q = this.studentSearch.trim().toLowerCase();
+                    if (!q) return this.students;
+                    return this.students.filter(s =>
+                        (s.full_name || '').toLowerCase().includes(q) ||
+                        (s.group_name || '').toLowerCase().includes(q) ||
+                        String(s.unique_pin || '').includes(q)
+                    );
+                },
+
+                formatMoney(val) {
+                    return Number(val || 0).toLocaleString('uz-UZ') + " so'm";
+                },
+
+                async logout() {
+                    localStorage.removeItem('zehnpro_center_token');
+                    localStorage.removeItem('zehnpro_center_info');
+                    await fetch('/api/auth/logout', { method: 'POST' });
+                    this.isAuthenticated = false;
+                    this.token = '';
                 }
-            }
+            };
         }
     </script>
 </body>
