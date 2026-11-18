@@ -491,9 +491,9 @@ async def get_teacher_dashboard(
                 "checked_count": len(subs_by_exam.get(ex.id, {})),
                 "submissions": subs_by_exam.get(ex.id, {}),
             }
-        "sub_teachers": sub_teachers_list,
             for ex in exams
         ],
+        "sub_teachers": sub_teachers_list,
     }
 
 
