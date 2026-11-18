@@ -1614,7 +1614,7 @@
                     document.cookie.split(";").forEach(c => {
                         document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=" + new Date().toUTCString() + ";path=/");
                     });
-                    window.location.href = '/login';
+                    window.location.href = '/';
                 },
 
                 formatMoney(val) {
