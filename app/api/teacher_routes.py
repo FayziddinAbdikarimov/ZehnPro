@@ -433,6 +433,24 @@ async def get_teacher_dashboard(
     salary_percent = sub_teacher.salary_percent if sub_teacher else 100
     my_salary_accrued = round((total_collected_income * salary_percent) / 100)
 
+    sub_teachers_list = []
+    if not sub_teacher:
+        st_res = await db.execute(
+            select(SubTeacher)
+            .where(SubTeacher.center_id == active_center.id)
+            .order_by(SubTeacher.id.desc())
+        )
+        sub_teachers_list = [
+            {
+                "id": t.id,
+                "full_name": t.full_name,
+                "subject": t.subject,
+                "teacher_telegram_id": t.teacher_telegram_id,
+                "salary_percent": t.salary_percent,
+            }
+            for t in st_res.scalars().all()
+        ]
+
     return {
         "center": {
             "id": active_center.id,
@@ -473,6 +491,7 @@ async def get_teacher_dashboard(
                 "checked_count": len(subs_by_exam.get(ex.id, {})),
                 "submissions": subs_by_exam.get(ex.id, {}),
             }
+        "sub_teachers": sub_teachers_list,
             for ex in exams
         ],
     }
