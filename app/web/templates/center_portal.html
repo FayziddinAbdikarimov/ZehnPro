@@ -144,6 +144,11 @@
                 <b class="text-white mono"><span x-text="students.length"></span> / <span
                         x-text="center.max_students_limit || 500"></span></b>
             </div>
+            <button @click="logout()"
+                class="w-full mt-2 py-2.5 px-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25 text-rose-300 text-xs font-extrabold flex items-center justify-center gap-2 transition btn-press">
+                <span>🚪</span>
+                <span>Tizimdan chiqish</span>
+            </button>
         </div>
     </aside>
 
@@ -180,6 +185,12 @@
                 <button @click="openExamModal()"
                     class="px-4 py-2.5 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-extrabold btn-press">
                     + Yangi Imtihon
+                </button>
+
+                <!-- Tizimdan Chiqish -->
+                <button @click="logout()"
+                    class="px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25 text-rose-300 text-xs font-extrabold btn-press">
+                    🚪 Chiqish
                 </button>
             </div>
         </header>
@@ -1589,6 +1600,21 @@
                     });
                     const data = await res.json();
                     this.notify(data.message || "Natijalar ota-onalarga yuborildi!");
+                },
+
+                async logout() {
+                    if (!confirm("Tizimdan chiqishni tasdiqlaysizmi?")) return;
+                    try {
+                        await fetch('/api/auth/logout', { method: 'POST' });
+                    } catch (e) { }
+                    localStorage.removeItem('token');
+                    localStorage.removeItem('access_token');
+                    localStorage.removeItem('center_token');
+                    sessionStorage.clear();
+                    document.cookie.split(";").forEach(c => {
+                        document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=" + new Date().toUTCString() + ";path=/");
+                    });
+                    window.location.href = '/login';
                 },
 
                 formatMoney(val) {
