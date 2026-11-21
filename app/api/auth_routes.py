@@ -1,10 +1,15 @@
+import re
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_superadmin
+from app.api.deps import (
+    extract_bearer_or_cookie_token,
+    extract_verified_telegram_identity,
+    require_superadmin,
+)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
@@ -12,13 +17,18 @@ from app.core.security import (
     create_tg_signature,
     decode_access_token,
     get_password_hash,
+    hash_password_async,
     login_limiter,
+    register_limiter,
     verify_password,
+    verify_password_async,
     verify_tg_signature,
 )
 from app.models.center import Center
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication & Role Management"])
+
+_LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{3,50}$")
 
 
 def _hash_pwd(password: str) -> str:
@@ -30,7 +40,7 @@ def _verify_pwd(plain: str, hashed: str) -> bool:
 
 
 async def _parse_request_data(request: Request) -> dict:
-    """JSON, Form-data yoki Query-params formatidagi so'rovlarni 422 xatosiz o'qiydi."""
+    """JSON yoki Form-data formatidagi so'rovlarni xavfsiz o'qiydi (parollarni URL query'dan qabul qilmaydi)."""
     data = {}
     try:
         body = await request.json()
@@ -42,24 +52,11 @@ async def _parse_request_data(request: Request) -> dict:
             data.update(dict(form))
         except Exception:
             pass
-    if request.query_params:
-        for k, v in request.query_params.items():
-            data.setdefault(k, v)
     return data
 
 
 def _extract_token_payload(request: Request) -> dict | None:
-    """Header yoki Cookie ichidan JWT tokenni xavfsiz o'qib oladi."""
-    token = None
-    auth_header = request.headers.get("Authorization") or request.headers.get(
-        "authorization"
-    )
-    if auth_header and auth_header.startswith("Bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
-    if not token:
-        token = request.cookies.get("access_token") or request.cookies.get(
-            "admin_token"
-        )
+    token = extract_bearer_or_cookie_token(request, ("access_token", "admin_token"))
     return decode_access_token(token) if token else None
 
 
@@ -69,7 +66,7 @@ def _set_auth_cookies(
     is_https = (
         request.url.scheme == "https"
         or request.headers.get("x-forwarded-proto") == "https"
-        or "postgresql" in getattr(settings, "DATABASE_URL", "")
+        or settings.is_production
     )
     cookie_params = {
         "value": token,
@@ -77,21 +74,28 @@ def _set_auth_cookies(
         "secure": is_https,
         "samesite": "lax",
         "max_age": 60 * 60 * 24 * 7,
+        "path": "/",
     }
     response.set_cookie(key="access_token", **cookie_params)
     if role == "superadmin":
         response.set_cookie(key="admin_token", **cookie_params)
 
 
-async def _assign_telegram_id_safely(
-    db: AsyncSession, target_center: Center, new_tg_id: int | None
+async def _safe_bind_telegram_id(
+    db: AsyncSession,
+    target_center: Center,
+    new_tg_id: int | None,
+    allow_reassign: bool = False,
 ) -> None:
-    """Telegram ID boshqa test yozuvida band bo'lsa, UniqueViolation bermasdan xavfsiz ko'chiradi."""
+    """
+    Telegram ID ni boshqa markazdan (ayniqsa SuperAdmin'dan) o'g'irlashga yo'l qo'ymaydi.
+    Faqat SuperAdmin o'zi uchun allow_reassign=True bera oladi.
+    """
     if new_tg_id is None:
         target_center.owner_telegram_id = None
         return
 
-    other_centers = (
+    existing_owner = (
         (
             await db.execute(
                 select(Center).where(
@@ -101,12 +105,18 @@ async def _assign_telegram_id_safely(
             )
         )
         .scalars()
-        .all()
+        .first()
     )
-    for oc in other_centers:
-        oc.owner_telegram_id = None
-    if other_centers:
+
+    if existing_owner:
+        if not allow_reassign or existing_owner.plan_type == "superadmin":
+            raise HTTPException(
+                status_code=400,
+                detail="Ushbu Telegram ID boshqa faol hisobga ulangan!",
+            )
+        existing_owner.owner_telegram_id = None
         await db.flush()
+
     target_center.owner_telegram_id = new_tg_id
 
 
@@ -134,7 +144,7 @@ async def get_or_create_superadmin_record(db: AsyncSession) -> Center:
             name="ZehnPro Bosh Boshqaruv",
             phone=getattr(settings, "ADMIN_PHONE", "+998900000000"),
             login=settings.ADMIN_LOGIN,
-            password_hash=get_password_hash(settings.ADMIN_PASSWORD),
+            password_hash=await hash_password_async(settings.ADMIN_PASSWORD),
             plan_type="superadmin",
             is_active=True,
         )
@@ -166,7 +176,12 @@ async def login(
     if not center and clean_login == settings.ADMIN_LOGIN:
         center = await get_or_create_superadmin_record(db)
 
-    if not center or not verify_password(raw_password, center.password_hash):
+    is_valid = (
+        await verify_password_async(raw_password, center.password_hash)
+        if center
+        else False
+    )
+    if not center or not is_valid:
         login_limiter.record_failure(client_ip)
         raise HTTPException(status_code=401, detail="Login yoki parol noto'g'ri!")
 
@@ -212,46 +227,63 @@ async def register_account(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    """Web-portal yoki Mini App orqali yangi O'quv Markazi (enterprise) yoki Repetitor (pro) ochish."""
-    client_ip = login_limiter.get_client_ip(request)
-    login_limiter.check(client_ip)
+    """
+    Yangi O'quv Markazi yoki Repetitor hisobini xavfsiz ro'yxatdan o'tkazish.
+    - Mavjud hisoblarni hech qachon qayta yozmaydi (Account Takeover 100% yopildi).
+    - Yangi hisob faqat TRIAL_DAYS (7 kun) sinov muddati bilan ochiladi.
+    - Telegram ID faqat band bo'lmagan taqdirda va tekshirilgandan keyin bog'lanadi.
+    """
+    client_ip = register_limiter.get_client_ip(request)
+    register_limiter.hit(client_ip)
 
     data = await _parse_request_data(request)
     name = str(data.get("name") or "").strip()
-    phone = str(data.get("phone") or "+998900000000").strip()
+    phone = str(data.get("phone") or "").strip() or "+998900000000"
     clean_login = str(data.get("login") or data.get("username") or "").strip()
     raw_password = str(data.get("password") or "").strip()
-    account_type = (
-        str(data.get("account_type") or data.get("plan_type") or "enterprise")
-        .strip()
-        .lower()
-    )
     raw_tg = str(data.get("owner_telegram_id") or data.get("tg_id") or "").strip()
 
     if not name or not clean_login or not raw_password:
         raise HTTPException(
             status_code=400,
-            detail="Tashkilot/Ustoz nomi, login va parolni to'liq kiriting!",
+            detail="Markaz/Ustoz nomi, login va parolni to'liq kiriting!",
         )
-    if len(raw_password) < 4:
+    if len(name) > 150:
+        raise HTTPException(
+            status_code=400, detail="Markaz nomi juda uzun (maks. 150 belgi)"
+        )
+    if not _LOGIN_PATTERN.match(clean_login):
         raise HTTPException(
             status_code=400,
-            detail="Parol kamida 4 ta belgidan iborat bo'lishi shart!",
+            detail="Login 3–50 belgi, faqat lotin harflari, raqamlar va _ . - dan iborat bo'lishi kerak!",
         )
-
-    plan = "enterprise" if account_type in ("enterprise", "center", "markaz") else "pro"
-    trial_days = int(getattr(settings, "TRIAL_DAYS", 7))
-    tg_id_int = int(raw_tg) if (raw_tg and raw_tg.lstrip("-").isdigit()) else None
+    if len(raw_password) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Xavfsizlik uchun parol kamida 6 ta belgidan iborat bo'lishi shart!",
+        )
 
     dup_login = (
         (await db.execute(select(Center).where(Center.login == clean_login)))
         .scalars()
         .first()
     )
+    if dup_login:
+        raise HTTPException(
+            status_code=400,
+            detail="Ushbu login band! Iltimos, boshqa login tanlang.",
+        )
 
-    existing_tg_center = None
-    if tg_id_int:
-        existing_tg_center = (
+    # Telegram ID ni xavfsiz tekshirish (agar boshqa hisobda band bo'lsa, darhol rad etiladi)
+    tg_id_int: int | None = None
+    verified_tg_id, _ = extract_verified_telegram_identity(request)
+    if verified_tg_id:
+        tg_id_int = verified_tg_id
+    elif raw_tg and raw_tg.isdigit():
+        tg_id_int = int(raw_tg)
+
+    if tg_id_int is not None:
+        existing_tg_owner = (
             (
                 await db.execute(
                     select(Center).where(Center.owner_telegram_id == tg_id_int)
@@ -260,41 +292,27 @@ async def register_account(
             .scalars()
             .first()
         )
-
-    if dup_login and (not existing_tg_center or dup_login.id != existing_tg_center.id):
-        raise HTTPException(
-            status_code=400,
-            detail="Ushbu login band! Iltimos, boshqa login tanlang.",
-        )
-
-    if existing_tg_center and existing_tg_center.plan_type != "superadmin":
-        center = existing_tg_center
-        center.name = name
-        center.phone = phone
-        center.login = clean_login
-        center.password_hash = get_password_hash(raw_password)
-        center.plan_type = plan
-        center.is_active = True
-        if not center.subscription_until:
-            center.subscription_until = datetime.now(timezone.utc) + timedelta(
-                days=trial_days
+        if existing_tg_owner:
+            raise HTTPException(
+                status_code=400,
+                detail="Ushbu Telegram ID allaqachon boshqa hisobga ulangan! Mavjud hisobingizga kiring.",
             )
-        center.updated_at = datetime.now(timezone.utc)
-    else:
-        center = Center(
-            name=name,
-            phone=phone,
-            login=clean_login,
-            password_hash=get_password_hash(raw_password),
-            plan_type=plan,
-            subscription_until=datetime.now(timezone.utc) + timedelta(days=trial_days),
-            is_active=True,
-        )
-        db.add(center)
-        await db.flush()
-        if tg_id_int:
-            await _assign_telegram_id_safely(db, center, tg_id_int)
 
+    # 7 kunlik bepul sinov davri: markaz portalidan ochilganda 7 kunlik sinov muddati beriladi
+    trial_days = int(getattr(settings, "TRIAL_DAYS", 7))
+    pwd_hash = await hash_password_async(raw_password)
+
+    center = Center(
+        name=name,
+        phone=phone[:30],
+        login=clean_login,
+        password_hash=pwd_hash,
+        owner_telegram_id=tg_id_int,
+        plan_type="trial",
+        subscription_until=datetime.now(timezone.utc) + timedelta(days=trial_days),
+        is_active=True,
+    )
+    db.add(center)
     await db.commit()
     await db.refresh(center)
 
@@ -307,21 +325,24 @@ async def register_account(
     token = create_access_token(token_data)
     _set_auth_cookies(response, request, token, "center")
 
+    # Faqat haqiqiy kriptografik tasdiqlangan Telegram foydalanuvchisigagina tg_sig qaytariladi
+    safe_tg_sig = (
+        create_tg_signature(center.owner_telegram_id)
+        if (center.owner_telegram_id and verified_tg_id == center.owner_telegram_id)
+        else None
+    )
+
     return {
         "status": "ok",
-        "message": "Hisob muvaffaqiyatli yaratildi!",
+        "message": f"Hisob yaratildi! Sizga {trial_days} kunlik bepul sinov berildi.",
         "role": "center",
         "plan_type": center.plan_type,
-        "is_center": center.plan_type == "enterprise",
+        "is_center": False,
         "center_id": center.id,
         "name": center.name,
         "login": center.login,
         "owner_telegram_id": center.owner_telegram_id,
-        "tg_sig": (
-            create_tg_signature(center.owner_telegram_id)
-            if center.owner_telegram_id
-            else None
-        ),
+        "tg_sig": safe_tg_sig,
         "access_token": token,
     }
 
@@ -331,7 +352,12 @@ async def sync_center_or_teacher_account(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """Web Portal va Telegram Mini App o'rtasida hisobni sinxronlash."""
+    """
+    Markaz profilini xavfsiz tahrirlash:
+    - Tarifni (plan_type) foydalanuvchi o'zi o'zgartira olmaydi (faqat SuperAdmin).
+    - Demo hisobini o'zgartirish taqiqlangan.
+    - Boshqa markaz yoki SuperAdmin Telegram ID sini tortib olish taqiqlangan.
+    """
     data = await _parse_request_data(request)
     user_payload = _extract_token_payload(request)
     center = None
@@ -347,30 +373,42 @@ async def sync_center_or_teacher_account(
             .first()
         )
 
-    if not center:
-        tg_id = data.get("tg_id") or request.query_params.get("tg_id")
-        tg_sig = data.get("tg_sig") or request.query_params.get("tg_sig")
-        if tg_id and verify_tg_signature(tg_id, tg_sig):
-            center = (
-                (
-                    await db.execute(
-                        select(Center).where(Center.owner_telegram_id == int(tg_id))
+    verified_tg_id, _ = extract_verified_telegram_identity(request)
+    if not center and verified_tg_id:
+        center = (
+            (
+                await db.execute(
+                    select(Center).where(
+                        Center.owner_telegram_id == verified_tg_id,
+                        Center.plan_type != "superadmin",
                     )
                 )
-                .scalars()
-                .first()
             )
+            .scalars()
+            .first()
+        )
 
     if not center:
         raise HTTPException(status_code=401, detail="Avtorizatsiya talab qilinadi!")
 
+    if center.login == "demo":
+        raise HTTPException(
+            status_code=403,
+            detail="Demo hisobining kirish sozlamalarini o'zgartirib bo'lmaydi!",
+        )
+
     if data.get("name") and str(data["name"]).strip():
-        center.name = str(data["name"]).strip()
-    if data.get("phone") and str(data["phone"]).strip():
-        center.phone = str(data["phone"]).strip()
+        center.name = str(data["name"]).strip()[:150]
+    if "phone" in data and data["phone"] is not None:
+        center.phone = str(data["phone"]).strip()[:30]
 
     new_login = str(data.get("login") or "").strip()
     if new_login and new_login != center.login:
+        if not _LOGIN_PATTERN.match(new_login):
+            raise HTTPException(
+                status_code=400,
+                detail="Login 3–50 belgi, faqat lotin harflari, raqamlar va _ . - bo'lishi kerak!",
+            )
         dup = (
             (
                 await db.execute(
@@ -390,23 +428,20 @@ async def sync_center_or_teacher_account(
 
     new_pwd = str(data.get("new_password") or data.get("password") or "").strip()
     if new_pwd:
-        if len(new_pwd) < 4:
+        if len(new_pwd) < 6:
             raise HTTPException(
                 status_code=400,
-                detail="Parol kamida 4 ta belgidan iborat bo'lishi kerak!",
+                detail="Parol kamida 6 ta belgidan iborat bo'lishi kerak!",
             )
-        center.password_hash = get_password_hash(new_pwd)
+        center.password_hash = await hash_password_async(new_pwd)
 
-    requested_plan = (
-        str(data.get("plan_type") or data.get("account_type") or "").strip().lower()
-    )
-    if requested_plan in ("pro", "enterprise") and center.plan_type != "superadmin":
-        center.plan_type = requested_plan
+    # DIQQAT: plan_type foydalanuvchi tomonidan o'zgartirilmaydi! (Privilege Escalation yopildi)
 
     if "owner_telegram_id" in data:
         raw_tg = str(data.get("owner_telegram_id") or "").strip()
-        new_tg_int = int(raw_tg) if (raw_tg and raw_tg.lstrip("-").isdigit()) else None
-        await _assign_telegram_id_safely(db, center, new_tg_int)
+        new_tg_int = int(raw_tg) if (raw_tg and raw_tg.isdigit()) else None
+        if new_tg_int != center.owner_telegram_id:
+            await _safe_bind_telegram_id(db, center, new_tg_int, allow_reassign=False)
 
     center.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -414,7 +449,7 @@ async def sync_center_or_teacher_account(
 
     return {
         "status": "ok",
-        "message": "Hisob ma'lumotlari muvaffaqiyatli sinxronlandi!",
+        "message": "Hisob ma'lumotlari muvaffaqiyatli saqlandi!",
         "center": {
             "id": center.id,
             "name": center.name,
@@ -423,11 +458,6 @@ async def sync_center_or_teacher_account(
             "plan_type": center.plan_type,
             "is_center": center.plan_type == "enterprise",
             "owner_telegram_id": center.owner_telegram_id,
-            "tg_sig": (
-                create_tg_signature(center.owner_telegram_id)
-                if center.owner_telegram_id
-                else None
-            ),
         },
     }
 
@@ -463,20 +493,20 @@ async def update_admin_profile(
     ).strip()
     new_password = str(data.get("new_password") or data.get("password") or "").strip()
 
-    if current_password:
-        is_valid_current = (
-            verify_password(current_password, admin.password_hash)
-            or current_password == settings.ADMIN_PASSWORD
-            or (new_password and current_password == new_password)
+    # Joriy parol har doim MAJBURIY va faqat bazadagi Bcrypt hash bilan tekshiriladi
+    if not current_password:
+        raise HTTPException(
+            status_code=400,
+            detail="O'zgarishlarni tasdiqlash uchun joriy parolni kiriting!",
         )
-        if not is_valid_current:
-            raise HTTPException(
-                status_code=400, detail="Joriy parol noto'g'ri kiritildi!"
-            )
+    if not await verify_password_async(current_password, admin.password_hash):
+        raise HTTPException(status_code=400, detail="Joriy parol noto'g'ri kiritildi!")
 
     raw_login = data.get("login") or data.get("username")
     if raw_login and str(raw_login).strip() != admin.login:
         new_login = str(raw_login).strip()
+        if not _LOGIN_PATTERN.match(new_login):
+            raise HTTPException(status_code=400, detail="Login formati noto'g'ri!")
         dup = (
             (
                 await db.execute(
@@ -493,9 +523,9 @@ async def update_admin_profile(
         admin.login = new_login
 
     if data.get("name") and str(data["name"]).strip():
-        admin.name = str(data["name"]).strip()
+        admin.name = str(data["name"]).strip()[:150]
     if "phone" in data and data["phone"] is not None:
-        admin.phone = str(data["phone"]).strip()
+        admin.phone = str(data["phone"]).strip()[:30]
 
     raw_tg_field = (
         data.get("owner_telegram_id")
@@ -504,16 +534,16 @@ async def update_admin_profile(
     )
     if raw_tg_field is not None:
         raw_tg = str(raw_tg_field).strip()
-        new_tg_id = int(raw_tg) if (raw_tg and raw_tg.lstrip("-").isdigit()) else None
-        await _assign_telegram_id_safely(db, admin, new_tg_id)
+        new_tg_id = int(raw_tg) if (raw_tg and raw_tg.isdigit()) else None
+        await _safe_bind_telegram_id(db, admin, new_tg_id, allow_reassign=True)
 
     if new_password:
-        if len(new_password) < 4:
+        if len(new_password) < 6:
             raise HTTPException(
                 status_code=400,
-                detail="Yangi parol kamida 4 ta belgidan iborat bo'lishi shart!",
+                detail="Yangi parol kamida 6 ta belgidan iborat bo'lishi shart!",
             )
-        admin.password_hash = get_password_hash(new_password)
+        admin.password_hash = await hash_password_async(new_password)
 
     admin.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -536,10 +566,10 @@ async def logout(request: Request, response: Response):
     accept = request.headers.get("accept", "")
     if request.method == "GET" and "text/html" in accept:
         redirect = RedirectResponse(url="/superadmin", status_code=302)
-        redirect.delete_cookie("access_token")
-        redirect.delete_cookie("admin_token")
+        redirect.delete_cookie("access_token", path="/")
+        redirect.delete_cookie("admin_token", path="/")
         return redirect
 
-    response.delete_cookie("access_token")
-    response.delete_cookie("admin_token")
+    response.delete_cookie("access_token", path="/")
+    response.delete_cookie("admin_token", path="/")
     return {"status": "ok", "message": "Tizimdan chiqildi"}

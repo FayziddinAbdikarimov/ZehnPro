@@ -1,12 +1,15 @@
+import asyncio
 import hashlib
 import hmac
 import json
+import os
+import re
 import secrets
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qsl, unquote
+from urllib.parse import parse_qsl, quote, unquote
 
 import bcrypt
 from fastapi import HTTPException, Request
@@ -14,11 +17,11 @@ from jose import JWTError, jwt
 
 from app.core.config import settings
 
-# ==================== TOZA BCRYPT ADAPTER (PASSLIB'SIZ) ====================
+# ==================== TOZA BCRYPT ADAPTER (ASYNC + SYNC) ====================
 
 
 class _BcryptContext:
-    """Eski passlib.pwd_context chaqiruvlari sinmasligi uchun toza Bcrypt qobig'i."""
+    """Toza Bcrypt qobig'i (passlib'siz, Python 3.12+ to'liq mos)."""
 
     @staticmethod
     def hash(password: str) -> str:
@@ -48,22 +51,41 @@ def get_password_hash(password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Faqat haqiqiy Bcrypt hashlarini tekshiradi (hech qanday orqa eshiklarsiz)."""
     return pwd_context.verify(plain_password, hashed_password)
 
 
-# ==================== PROXY-AWARE BRUTE-FORCE HIMOYASI ====================
+async def hash_password_async(password: str) -> str:
+    """Event-loop'ni bloklamasdan parolni alohida oqimda xeshlaydi."""
+    return await asyncio.to_thread(pwd_context.hash, password)
 
 
-class LoginRateLimiter:
-    """1 daqiqada 5 tadan ko'p xato urinish qilgan haqiqiy IP manzilni vaqtincha bloklaydi."""
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """Event-loop'ni bloklamasdan parolni alohida oqimda tekshiradi."""
+    return await asyncio.to_thread(pwd_context.verify, plain_password, hashed_password)
+
+
+def generate_random_password(length: int = 32) -> str:
+    """Telegram orqali avto-ochilgan kabinetlar uchun buzib bo'lmas tasodifiy parol."""
+    return secrets.token_urlsafe(length)
+
+
+# ==================== PROXY-AWARE RATE LIMITER ====================
+
+
+class RateLimiter:
+    """Brute-force va spam hujumlaridan himoya qiluvchi umumiy cheklovchi."""
 
     def __init__(
-        self, max_attempts: int = 5, window_seconds: int = 60, max_ips: int = 5000
+        self,
+        max_attempts: int = 5,
+        window_seconds: int = 60,
+        max_keys: int = 10000,
+        error_detail: str = "Juda ko'p urinish. 1 daqiqadan so'ng qayta urinib ko'ring.",
     ):
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
-        self.max_ips = max_ips
+        self.max_keys = max_keys
+        self.error_detail = error_detail
         self.attempts: Dict[str, list[float]] = defaultdict(list)
 
     @staticmethod
@@ -76,32 +98,59 @@ class LoginRateLimiter:
             return real_ip.strip()
         return request.client.host if request.client else "unknown"
 
-    def check(self, ip: str) -> None:
-        now = time.time()
-        # Xotira to'lib ketmasligi uchun himoya (DoS oldini olish)
-        if len(self.attempts) > self.max_ips:
+    def _prune(self, key: str, now: float) -> list[float]:
+        if len(self.attempts) > self.max_keys:
             self.attempts.clear()
-
-        recent = [t for t in self.attempts.get(ip, []) if now - t < self.window_seconds]
+        recent = [
+            t for t in self.attempts.get(key, []) if now - t < self.window_seconds
+        ]
         if recent:
-            self.attempts[ip] = recent
+            self.attempts[key] = recent
         else:
-            self.attempts.pop(ip, None)
+            self.attempts.pop(key, None)
+        return recent
 
+    def check(self, key: str) -> None:
+        now = time.time()
+        recent = self._prune(key, now)
         if len(recent) >= self.max_attempts:
-            raise HTTPException(
-                status_code=429,
-                detail="Xavfsizlik himoyasi: Parolni ko'p marta xato kiritdingiz. 1 daqiqadan so'ng urinib ko'ring.",
-            )
+            raise HTTPException(status_code=429, detail=self.error_detail)
 
-    def record_failure(self, ip: str) -> None:
-        self.attempts[ip].append(time.time())
+    def hit(self, key: str) -> None:
+        """Har bir so'rovni darhol hisobga oladi (public PIN va register uchun)."""
+        now = time.time()
+        recent = self._prune(key, now)
+        if len(recent) >= self.max_attempts:
+            raise HTTPException(status_code=429, detail=self.error_detail)
+        self.attempts[key].append(now)
 
-    def clear(self, ip: str) -> None:
-        self.attempts.pop(ip, None)
+    def record_failure(self, key: str) -> None:
+        self.attempts[key].append(time.time())
+
+    def clear(self, key: str) -> None:
+        self.attempts.pop(key, None)
 
 
-login_limiter = LoginRateLimiter(max_attempts=5, window_seconds=60)
+# Eski nomlar bilan moslik uchun alias
+LoginRateLimiter = RateLimiter
+
+login_limiter = RateLimiter(
+    max_attempts=5,
+    window_seconds=60,
+    error_detail="Xavfsizlik himoyasi: Login/parolni ko'p marta xato kiritdingiz. 1 daqiqadan so'ng urinib ko'ring.",
+)
+
+register_limiter = RateLimiter(
+    max_attempts=5,
+    window_seconds=300,
+    error_detail="Juda ko'p ro'yxatdan o'tish so'rovi. 5 daqiqadan so'ng urinib ko'ring.",
+)
+
+pin_limiter = RateLimiter(
+    max_attempts=15,
+    window_seconds=60,
+    error_detail="Juda ko'p PIN tekshiruvi. 1 daqiqadan so'ng qayta urinib ko'ring.",
+)
 
 
 # ==================== JWT VA KRIPTOGRAFIK IMZOLAR ====================
@@ -109,10 +158,11 @@ login_limiter = LoginRateLimiter(max_attempts=5, window_seconds=60)
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (
+    now = datetime.now(timezone.utc)
+    expire = now + (
         expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
+    to_encode.update({"exp": expire, "iat": now})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
@@ -146,7 +196,10 @@ def verify_tg_signature(tg_id: int | str | None, signature: Optional[str]) -> bo
 def verify_telegram_webapp_data(
     init_data: str, max_age_seconds: int = 86400
 ) -> Optional[Dict[str, Any]]:
-    """Telegram WebApp initData imzosini va vaqtini (Replay-Attack'ga qarshi) tekshiradi."""
+    """
+    Telegram WebApp initData imzosini (HMAC-SHA256) va auth_date vaqtini qat'iy tekshiradi.
+    BOT_TOKEN bo'lmaganda hech qachon imzosiz ma'lumotni qabul qilmaydi!
+    """
     if not init_data:
         return None
     try:
@@ -157,28 +210,59 @@ def verify_telegram_webapp_data(
             return None
 
         bot_token = (settings.BOT_TOKEN or "").strip()
-        is_real_token = len(bot_token) > 20 and not bot_token.startswith("123456")
+        is_real_token = (
+            len(bot_token) > 20
+            and ":" in bot_token
+            and not bot_token.startswith("123456")
+        )
 
-        if is_real_token:
-            # Haqiqiy bot ulanganda hash bo'lishi SHART
-            if not received_hash:
-                return None
+        # Faqat unit-test rejimida botsiz ishlashga ruxsat beriladi
+        if not is_real_token:
+            if os.getenv("TESTING") == "1":
+                return json.loads(unquote(user_raw))
+            return None
 
-            auth_date = int(parsed.get("auth_date", "0") or 0)
-            if auth_date and (time.time() - auth_date > max_age_seconds):
-                return None
+        if not received_hash:
+            return None
 
-            data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
-            secret_key = hmac.new(
-                b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256
-            ).digest()
-            calculated_hash = hmac.new(
-                secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-            ).hexdigest()
+        auth_date_raw = parsed.get("auth_date", "")
+        if not auth_date_raw or not str(auth_date_raw).isdigit():
+            return None
 
-            if not hmac.compare_digest(calculated_hash, received_hash):
-                return None
+        auth_date = int(auth_date_raw)
+        now_ts = time.time()
+        # Kelajakdagi soxta vaqt yoki eskirgan sessiya (Replay-Attack himoyasi)
+        if (now_ts - auth_date > max_age_seconds) or (auth_date - now_ts > 300):
+            return None
+
+        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        secret_key = hmac.new(
+            b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256
+        ).digest()
+        calculated_hash = hmac.new(
+            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None
 
         return json.loads(unquote(user_raw))
     except Exception:
         return None
+
+
+# ==================== XAVFSIZ HTTP FAYL NOMI (KIRILL / O'ZBEKCHA) ====================
+
+
+def build_content_disposition(prefix: str, raw_name: str, ext: str = "pdf") -> str:
+    """
+    Kirill va maxsus belgili ismlarda UnicodeEncodeError va Header Injection bermaydigan
+    RFC 5987 standartidagi Content-Disposition sarlavhasi.
+    """
+    clean_utf8 = (
+        re.sub(r'[\r\n"\\/]+', "_", str(raw_name or "hisobot")).strip() or "hisobot"
+    )
+    ascii_fallback = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_utf8).strip("_") or "hisobot"
+    full_utf8 = f"{prefix}_{clean_utf8}.{ext}"
+    full_ascii = f"{prefix}_{ascii_fallback}.{ext}"
+    return f"inline; filename=\"{full_ascii}\"; filename*=UTF-8''{quote(full_utf8)}"

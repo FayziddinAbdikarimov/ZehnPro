@@ -1,109 +1,352 @@
 <!DOCTYPE html>
-<html lang="uz">
+<html lang="uz" class="dark">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ZehnPro — Intellektual Diagnostika va Bilim Rentgeni</title>
+    <title>ZehnPro 3.0 — Intellektual Diagnostika va O'quv Markaz ERP</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    <link
+        href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@600;700;800&display=swap"
         rel="stylesheet">
     <style>
+        [x-cloak] {
+            display: none !important;
+        }
+
         body {
             font-family: 'Plus Jakarta Sans', sans-serif;
-            background: #F8FAFC;
-            color: #0F172A;
+            background:
+                radial-gradient(circle at 12% 8%, rgba(16, 185, 129, 0.16), transparent 36%),
+                radial-gradient(circle at 88% 20%, rgba(99, 102, 241, 0.16), transparent 38%),
+                #04070F;
+            color: #F8FAFC;
+        }
+
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .glass {
+            background: linear-gradient(155deg, rgba(15, 23, 42, 0.88), rgba(7, 11, 20, 0.96));
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            box-shadow: 0 24px 60px -15px rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(18px);
+        }
+
+        .btn-press:active {
+            transform: scale(0.97);
         }
     </style>
 </head>
 
-<body class="min-h-screen flex flex-col justify-between" x-data="{ pin: '', error: '' }">
+<body class="min-h-screen flex flex-col justify-between antialiased" x-data="landingApp()">
 
-    <!-- Navbar -->
-    <header class="bg-white/90 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30">
-        <div class="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-            <div class="flex items-center gap-3">
+    <!-- NAVBAR -->
+    <header class="sticky top-0 z-30 bg-[#04070F]/85 backdrop-blur-xl border-b border-white/10">
+        <div class="max-w-6xl mx-auto px-5 py-3.5 flex items-center justify-between gap-3">
+            <a href="/" class="flex items-center gap-3">
                 <div
-                    class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-600 to-emerald-500 flex items-center justify-center font-extrabold text-white text-lg shadow-md">
-                    Z</div>
-                <div>
-                    <span class="font-extrabold text-lg text-slate-900">ZehnPro</span>
-                    <span
-                        class="ml-2 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">EdTech
-                        SaaS</span>
+                    class="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center font-black text-slate-950 text-xl shadow-lg shadow-emerald-500/20">
+                    ⚡
                 </div>
-            </div>
-            <div class="flex items-center gap-3">
-                <a href="https://t.me/ZehnProoBot" target="_blank"
-                    class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition shadow-sm">
-                    🤖 Telegram Botni Ochish
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="font-black text-lg text-white tracking-tight">ZehnPro</span>
+                        <span
+                            class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-extrabold uppercase">3.0
+                            ERP</span>
+                    </div>
+                    <p class="text-[11px] text-slate-400 hidden sm:block">Diagnostika • Rash Modeli • Markaz CRM</p>
+                </div>
+            </a>
+
+            <div class="flex items-center gap-2 sm:gap-2.5">
+                <a href="/center"
+                    class="px-3.5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-extrabold transition btn-press">
+                    🏢 Markaz Portali
+                </a>
+                <a href="https://t.me/ZehnProoBot" target="_blank" rel="noopener"
+                    class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 text-xs font-black transition shadow-lg shadow-emerald-500/20 btn-press">
+                    🤖 Telegram Bot
                 </a>
             </div>
         </div>
     </header>
 
-    <!-- Hero & Ota-ona PIN Tekshiruvi -->
-    <main class="max-w-6xl mx-auto px-6 py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        <div class="lg:col-span-7 space-y-6">
-            <span
-                class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-extrabold">
-                ⚡ Speed-Pad 6s • DTM & Rash Modeli • QR-kodli Bilim Rentgeni
-            </span>
-            <h1 class="text-3xl sm:text-5xl font-black text-slate-900 leading-tight">
-                O'quv markazlar va repetitorlar uchun <span
-                    class="text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-emerald-600">6
-                    soniyalik</span>
-                test tahlili tizimi
-            </h1>
-            <p class="text-slate-600 text-sm sm:text-base leading-relaxed">
-                Kamera va qimmat skanerlarsiz testlarni 6 soniyada tekshiring. Har bir o'quvchi uchun qaysi mavzularda
-                oqsayotganini ko'rsatuvchi <b>«Bilim Rentgeni» PDF sertifikatini</b> 1-klikda ota-onalarga yuboring.
-            </p>
-            <div class="flex flex-wrap gap-3 pt-2">
-                <a href="https://t.me/ZehnProoBot" target="_blank"
-                    class="px-6 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm shadow-lg shadow-indigo-600/20 transition">
-                    🎁 7 kunlik Bepul Sinovni Boshlash
-                </a>
-                <a href="/webapp"
-                    class="px-6 py-3.5 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-extrabold text-sm transition">
-                    📱 Ustoz Demo Mini App
-                </a>
-            </div>
-        </div>
+    <!-- MAIN -->
+    <main class="max-w-6xl mx-auto px-5 py-10 sm:py-16 space-y-16 w-full">
 
-        <!-- Ota-onalar uchun PIN-kod orqali PDF yuklash kartasi -->
-        <div class="lg:col-span-5 bg-white rounded-3xl p-7 border border-slate-200 shadow-xl space-y-4">
-            <div class="flex items-center justify-between">
-                <span class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold">👨‍👩‍👧
-                    Ota-onalar va O'quvchilar</span>
-                <span class="text-xs font-mono text-slate-400">5 xonali PIN</span>
-            </div>
-            <h2 class="text-xl font-extrabold text-slate-900">Farzandingiz natijasini tekshiring</h2>
-            <p class="text-xs text-slate-500">Ustoz tomonidan berilgan 5 xonali shaxsiy PIN-kodni kiriting va
-                QR-kodli «Bilim Rentgeni» PDF tahlilnomasini yuklab oling:</p>
+        <!-- HERO + OTA-ONA PIN KARTASI -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+            <div class="lg:col-span-7 space-y-6">
+                <span
+                    class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-extrabold">
+                    ⚡ Speed-Pad 6s • Milliy Sertifikat Rash Modeli • QR Bilim Rentgeni
+                </span>
 
-            <form @submit.prevent="
-                error = '';
-                if (!/^\d{5}$/.test(pin.trim())) { error = 'Iltimos, 5 xonali PIN-kodni to\'g\'ri kiriting!'; return; }
-                window.open('/api/public/pin/' + pin.trim() + '/pdf', '_blank');
-            " class="space-y-3">
-                <input type="text" x-model="pin" maxlength="5" placeholder="Masalan: 10001"
-                    class="w-full px-4 py-3.5 rounded-2xl bg-slate-50 border border-slate-300 text-center font-mono text-xl font-black tracking-widest text-indigo-600 focus:outline-none focus:border-indigo-600">
-                <p x-show="error" x-text="error" class="text-xs text-rose-600 font-bold text-center"></p>
-                <button type="submit"
-                    class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-md transition">
-                    📄 Natija PDF ni Ochish
-                </button>
-            </form>
-        </div>
+                <h1 class="text-3xl sm:text-5xl font-black text-white leading-[1.12] tracking-tight">
+                    O'quv markazlari va repetitorlar uchun
+                    <span
+                        class="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-indigo-400">
+                        bitta yagona ERP tizim
+                    </span>
+                </h1>
+
+                <p class="text-slate-300 text-sm sm:text-base leading-relaxed max-w-xl">
+                    30 talik testlarni skanersiz <b>6 soniyada</b> tekshiring, haqiqiy <b>Rash modeli</b> natijasini
+                    chiqaring va <b>«Bilim Rentgeni» PDF</b>, davomat hamda to'lov kvitansiyalarini ota-onalarning
+                    Telegramiga 1 klikda yuboring.
+                </p>
+
+                <div class="flex flex-wrap gap-3 pt-1">
+                    <a href="/center"
+                        class="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-black text-sm shadow-xl shadow-emerald-500/25 transition btn-press">
+                        🏢 Markaz Ochish (7 kun bepul)
+                    </a>
+                    <a href="https://t.me/ZehnProoBot" target="_blank" rel="noopener"
+                        class="px-6 py-3.5 rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 font-extrabold text-sm transition btn-press">
+                        🤖 Botda Sinab Ko'rish
+                    </a>
+                    <a href="/webapp?demo=1"
+                        class="px-5 py-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-extrabold text-sm transition btn-press">
+                        📱 Jonli Demo
+                    </a>
+                </div>
+
+                <div class="grid grid-cols-3 gap-3 pt-3 max-w-lg">
+                    <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/10">
+                        <div class="text-lg font-black text-emerald-400 mono">6 soniya</div>
+                        <div class="text-[11px] text-slate-400 font-semibold">30 ta test tekshirish</div>
+                    </div>
+                    <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/10">
+                        <div class="text-lg font-black text-indigo-300 mono">Rash & DTM</div>
+                        <div class="text-[11px] text-slate-400 font-semibold">Avto-daraja va ball</div>
+                    </div>
+                    <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/10">
+                        <div class="text-lg font-black text-amber-300 mono">100% Himoya</div>
+                        <div class="text-[11px] text-slate-400 font-semibold">Ustozlar izolyatsiyasi</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- OTA-ONALAR UCHUN PIN-KOD ORQALI PDF -->
+            <div class="lg:col-span-5 glass rounded-3xl p-6 sm:p-7 space-y-5 border border-white/10">
+                <div class="flex items-center justify-between">
+                    <span
+                        class="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-extrabold">
+                        👨‍👩‍👧 Ota-onalar va O'quvchilar
+                    </span>
+                    <span class="text-xs mono text-slate-400 font-bold">5 xonali PIN</span>
+                </div>
+
+                <div class="space-y-1.5">
+                    <h2 class="text-xl font-black text-white">Farzandingiz natijasini tekshiring</h2>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Ustoz bergan 5 xonali shaxsiy PIN-kodni kiriting va QR-kodli <b>«Bilim Rentgeni» PDF</b>
+                        hisobotini darhol oching.
+                    </p>
+                </div>
+
+                <form @submit.prevent="openPinPdf()" class="space-y-3.5">
+                    <input type="text" x-model="pin" inputmode="numeric" maxlength="5" placeholder="10001"
+                        class="w-full px-4 py-4 rounded-2xl bg-slate-950/90 border border-white/15 text-center mono text-2xl font-black tracking-[0.35em] text-emerald-400 focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20">
+
+                    <div x-show="error" x-cloak
+                        class="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 font-bold text-center"
+                        x-text="error"></div>
+
+                    <button type="submit" :disabled="loading"
+                        class="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-black text-sm shadow-lg shadow-emerald-500/20 transition btn-press">
+                        <span x-text="loading ? '⏳ Qidirilmoqda...' : '📄 Bilim Rentgeni PDF ni Ochish'"></span>
+                    </button>
+                </form>
+
+                <div class="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Avtomatik xabarnoma uchun:</span>
+                    <a href="https://t.me/ZehnProoBot" target="_blank" rel="noopener"
+                        class="text-emerald-400 font-extrabold hover:underline">@ZehnProoBot →</a>
+                </div>
+            </div>
+        </section>
+
+        <!-- IMKONIYATLAR -->
+        <section class="space-y-6">
+            <div class="text-center space-y-2">
+                <span class="text-xs font-extrabold uppercase tracking-widest text-emerald-400">Platforma
+                    Modullari</span>
+                <h2 class="text-2xl sm:text-3xl font-black text-white">5 ta dastur o'rniga bitta ZehnPro</h2>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="glass p-5 rounded-3xl space-y-2.5">
+                    <div
+                        class="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-xl">
+                        ⚡</div>
+                    <h3 class="font-extrabold text-white text-sm">Speed-Pad 6s & Rash</h3>
+                    <p class="text-xs text-slate-400 leading-relaxed">Ovozli va rangli klaviatura orqali 30 ta testni
+                        soniyalarda tekshiring, Milliy Sertifikat Rash ballarini xatosiz hisoblang.</p>
+                </div>
+                <div class="glass p-5 rounded-3xl space-y-2.5">
+                    <div
+                        class="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-xl">
+                        📄</div>
+                    <h3 class="font-extrabold text-white text-sm">Bilim Rentgeni PDF</h3>
+                    <p class="text-xs text-slate-400 leading-relaxed">O'quvchi qaysi mavzularda kuchli va qaysilarida
+                        bo'shliq borligini ko'rsatuvchi QR-kodli PDF tahlil ota-onaga avto-yuboriladi.</p>
+                </div>
+                <div class="glass p-5 rounded-3xl space-y-2.5">
+                    <div
+                        class="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-xl">
+                        💳</div>
+                    <h3 class="font-extrabold text-white text-sm">Kassa, Qarz & Sof Foyda</h3>
+                    <p class="text-xs text-slate-400 leading-relaxed">Haqiqiy oylik tushum, qarzdorlarga Telegram
+                        eslatmasi, rasmiy kvitansiya va ustozlar oylik fondi avtomatik hisoblanadi.</p>
+                </div>
+                <div class="glass p-5 rounded-3xl space-y-2.5">
+                    <div
+                        class="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-xl">
+                        🔒</div>
+                    <h3 class="font-extrabold text-white text-sm">100% Ustozlar Izolyatsiyasi</h3>
+                    <p class="text-xs text-slate-400 leading-relaxed">Har bir fan ustozi faqat o'z guruhi, o'z testlari
+                        va o'z maosh ulushini ko'radi. Markaz bazasi to'liq himoyalangan.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- TARIFLAR -->
+        <section class="space-y-6">
+            <div class="text-center space-y-2">
+                <span class="text-xs font-extrabold uppercase tracking-widest text-indigo-400">Shaffof Narxlar</span>
+                <h2 class="text-2xl sm:text-3xl font-black text-white">O'zingizga mos tarifni tanlang</h2>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div class="glass p-6 rounded-3xl flex flex-col justify-between space-y-5">
+                    <div class="space-y-3">
+                        <span
+                            class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-extrabold uppercase">Sinov
+                            (Trial)</span>
+                        <div class="text-3xl font-black text-white mono">0 so'm <span
+                                class="text-xs text-slate-400 font-normal">/ 7 kun</span></div>
+                        <ul class="space-y-2 text-xs text-slate-300 pt-2">
+                            <li>✓ 25 nafargacha o'quvchi</li>
+                            <li>✓ Speed-Pad 6s & Rash modeli</li>
+                            <li>✓ Bilim Rentgeni PDF generatsiya</li>
+                        </ul>
+                    </div>
+                    <a href="/center"
+                        class="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-center text-xs font-extrabold text-white transition">
+                        Bepul Boshlash
+                    </a>
+                </div>
+
+                <div
+                    class="glass p-6 rounded-3xl flex flex-col justify-between space-y-5 border-emerald-500/40 relative">
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span
+                                class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-extrabold uppercase">Repetitor
+                                PRO</span>
+                            <span class="text-[10px] font-black text-emerald-400 uppercase">Ommabop</span>
+                        </div>
+                        <div class="text-3xl font-black text-emerald-400 mono">150 000 <span
+                                class="text-xs text-slate-400 font-normal">so'm / oy</span></div>
+                        <ul class="space-y-2 text-xs text-slate-200 pt-2">
+                            <li>✓ 200 nafargacha o'quvchi</li>
+                            <li>✓ Cheksiz imtihonlar va PDF reyting</li>
+                            <li>✓ Davomat, qarzlar va ota-ona boti</li>
+                        </ul>
+                    </div>
+                    <a href="https://t.me/ZehnProoBot" target="_blank" rel="noopener"
+                        class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-center text-xs font-black text-slate-950 transition shadow-lg shadow-emerald-500/20">
+                        PRO ga Ulanish
+                    </a>
+                </div>
+
+                <div class="glass p-6 rounded-3xl flex flex-col justify-between space-y-5 border-indigo-500/40">
+                    <div class="space-y-3">
+                        <span
+                            class="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 text-[11px] font-extrabold uppercase">O'quv
+                            Markaz MAX</span>
+                        <div class="text-3xl font-black text-white mono">350 000 <span
+                                class="text-xs text-slate-400 font-normal">so'm / oy</span></div>
+                        <ul class="space-y-2 text-xs text-slate-200 pt-2">
+                            <li>✓ Cheksiz o'quvchilar va guruhlar</li>
+                            <li>✓ Direktor Executive Sof Foyda ERP</li>
+                            <li>✓ Fan ustozlari (100% izolyatsiya + ulush)</li>
+                        </ul>
+                    </div>
+                    <a href="/center"
+                        class="w-full py-3 rounded-2xl bg-indigo-500 hover:bg-indigo-400 text-center text-xs font-black text-white transition">
+                        Markaz Portaliga Kirish
+                    </a>
+                </div>
+            </div>
+        </section>
+
     </main>
 
-    <!-- Footer -->
-    <footer class="border-t border-slate-200 bg-white py-6 px-6 text-center text-xs text-slate-400 font-semibold">
-        © 2026 ZehnPro EdTech Platformasi • Barcha huquqlar himoyalangan.
+    <!-- FOOTER -->
+    <footer class="border-t border-white/10 bg-[#03060C] py-6 px-5 mt-12">
+        <div
+            class="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400 font-semibold">
+            <span>© 2026 ZehnPro EdTech Platformasi • Barcha huquqlar himoyalangan.</span>
+            <div class="flex items-center gap-4">
+                <a href="/center" class="hover:text-emerald-400 transition">Markaz Portali</a>
+                <a href="/webapp?demo=1" class="hover:text-emerald-400 transition">Demo Mini App</a>
+                <a href="https://t.me/ZehnProoBot" target="_blank" rel="noopener"
+                    class="hover:text-emerald-400 transition">@ZehnProoBot</a>
+            </div>
+        </div>
     </footer>
 
+    <script>
+        function landingApp() {
+            return {
+                pin: '',
+                error: '',
+                loading: false,
+
+                async openPinPdf() {
+                    this.error = '';
+                    const cleanPin = this.pin.trim();
+                    if (!/^\d{5}$/.test(cleanPin)) {
+                        this.error = "Iltimos, 5 xonali raqamli PIN-kodni to'g'ri kiriting!";
+                        return;
+                    }
+                    this.loading = true;
+                    try {
+                        const res = await fetch(`/api/public/pin/${cleanPin}/pdf`);
+                        if (!res.ok) {
+                            let detail = "Natija topilmadi";
+                            try {
+                                const errData = await res.json();
+                                detail = errData.detail || detail;
+                            } catch (e) { }
+                            this.error = detail;
+                            return;
+                        }
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const opened = window.open(url, '_blank');
+                        if (!opened) {
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `ZehnPro_Rentgen_${cleanPin}.pdf`;
+                            a.click();
+                        }
+                        setTimeout(() => URL.revokeObjectURL(url), 60000);
+                    } catch (e) {
+                        this.error = "Server bilan bog'lanishda xatolik. Qayta urinib ko'ring.";
+                    } finally {
+                        this.loading = false;
+                    }
+                }
+            };
+        }
+    </script>
 </body>
 
 </html>

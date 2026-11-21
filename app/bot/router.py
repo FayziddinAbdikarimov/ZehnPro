@@ -1,7 +1,8 @@
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from html import escape as h
+from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -16,14 +17,23 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
     WebAppInfo,
 )
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.auth_routes import _verify_pwd, get_or_create_superadmin_record
+from app.api.auth_routes import get_or_create_superadmin_record
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.security import create_tg_signature, get_password_hash
+from app.core.security import (
+    create_tg_signature,
+    generate_random_password,
+    hash_password_async,
+    login_limiter,
+    pin_limiter,
+    verify_password_async,
+)
 from app.models.center import Center
+from app.models.crm import SubTeacher
 from app.models.exam import Exam
 from app.models.student import Student
 from app.models.submission import Submission
@@ -70,7 +80,9 @@ def get_webapp_url(
 async def get_admin_chat_ids(db: AsyncSession) -> List[int]:
     ids = set(_runtime_admin_ids)
 
-    env_admin = getattr(settings, "ADMIN_TELEGRAM_ID", None) or os.getenv("ADMIN_TELEGRAM_ID")
+    env_admin = getattr(settings, "ADMIN_TELEGRAM_ID", None) or os.getenv(
+        "ADMIN_TELEGRAM_ID"
+    )
     if env_admin and str(env_admin).strip().isdigit():
         ids.add(int(str(env_admin).strip()))
 
@@ -88,21 +100,21 @@ def get_admin_manage_keyboard(center_id: int, tg_id: int) -> InlineKeyboardMarku
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ +30 kun PRO yoqish",
+                    text="✅ +30 kun PRO",
                     callback_data=f"adm_sub:{center_id}:pro:30",
                 ),
                 InlineKeyboardButton(
-                    text="🏢 +30 kun MAX yoqish",
+                    text="🏢 +30 kun MAX",
                     callback_data=f"adm_sub:{center_id}:enterprise:30",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="🔒 Bloklash / Yoqish",
+                    text="🔒 Blok / Yoqish",
                     callback_data=f"adm_toggle:{center_id}",
                 ),
                 InlineKeyboardButton(
-                    text="💬 Ustozga yozish",
+                    text="💬 Yozish",
                     url=f"tg://user?id={tg_id}",
                 ),
             ],
@@ -112,7 +124,7 @@ def get_admin_manage_keyboard(center_id: int, tg_id: int) -> InlineKeyboardMarku
 
 async def notify_superadmins(
     text: str, db: AsyncSession, reply_markup: Optional[InlineKeyboardMarkup] = None
-):
+) -> None:
     if not bot_instance:
         return
     admin_ids = await get_admin_chat_ids(db)
@@ -127,63 +139,156 @@ async def notify_superadmins(
             logger.warning(f"Adminga ({adm_id}) xabar yuborishda xatolik: {e}")
 
 
+async def _detect_user_role(
+    db: AsyncSession, user_id: int
+) -> Tuple[str, Optional[Center], Optional[SubTeacher], List[Student]]:
+    """Foydalanuvchi rolini aniqlaydi: 'director' | 'sub_teacher' | 'parent' | 'guest'."""
+    center = (
+        await db.execute(
+            select(Center).where(
+                Center.owner_telegram_id == user_id,
+                Center.plan_type != "superadmin",
+            )
+        )
+    ).scalar_one_or_none()
+
+    sub_teacher = (
+        (
+            await db.execute(
+                select(SubTeacher)
+                .where(SubTeacher.teacher_telegram_id == user_id)
+                .order_by(SubTeacher.id.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+    children = (
+        (await db.execute(select(Student).where(Student.parent_telegram_id == user_id)))
+        .scalars()
+        .all()
+    )
+
+    if center:
+        return "director", center, sub_teacher, list(children)
+    if sub_teacher:
+        return "sub_teacher", None, sub_teacher, list(children)
+    if children:
+        return "parent", None, None, list(children)
+    return "guest", None, None, []
+
+
 def get_main_reply_keyboard(
     user_id: Optional[int] = None,
     full_name: Optional[str] = None,
+    role: str = "guest",
     ask_phone: bool = False,
 ) -> ReplyKeyboardMarkup:
-    rows = [
-        [
-            KeyboardButton(
-                text="👨‍🏫 Ustoz Skaneri (Speed-Pad)",
-                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name, "/webapp")),
-            ),
-            KeyboardButton(
-                text="🏢 Markaz Portali (Moliya)",
-                web_app=WebAppInfo(url=get_webapp_url(user_id, full_name, "/center")),
-            ),
-        ]
-    ]
+    """
+    Rolga moslashadigan ixcham va zamonaviy klaviatura (keraksiz tugmalarsiz):
+    - Direktor / Repetitor / Mehmon: Speed-Pad, Markaz ERP, Obuna, Farzandim natijasi
+    - Fan ustozi: faqat Speed-Pad va kerak bo'lsa Natija
+    - Ota-ona: faqat Farzandim natijasi va Ustoz kabineti ochish
+    """
+    rows: List[List[KeyboardButton]] = []
+
+    if role == "parent":
+        rows.append([KeyboardButton(text="📊 Farzandim natijasi")])
+        rows.append([KeyboardButton(text="💎 Ustoz kabineti ochish")])
+    elif role == "sub_teacher":
+        rows.append(
+            [
+                KeyboardButton(
+                    text="⚡ Ustoz Skaneri",
+                    web_app=WebAppInfo(
+                        url=get_webapp_url(user_id, full_name, "/webapp")
+                    ),
+                )
+            ]
+        )
+        rows.append([KeyboardButton(text="📊 Farzandim natijasi")])
+    else:
+        rows.append(
+            [
+                KeyboardButton(
+                    text="⚡ Ustoz Skaneri",
+                    web_app=WebAppInfo(
+                        url=get_webapp_url(user_id, full_name, "/webapp")
+                    ),
+                ),
+                KeyboardButton(
+                    text="🏢 Markaz Portali",
+                    web_app=WebAppInfo(
+                        url=get_webapp_url(user_id, full_name, "/center")
+                    ),
+                ),
+            ]
+        )
+        rows.append(
+            [
+                KeyboardButton(text="💎 Obuna va Tariflar"),
+                KeyboardButton(text="📊 Farzandim natijasi"),
+            ]
+        )
+
     if ask_phone:
         rows.append(
             [
                 KeyboardButton(
-                    text="📱 Telefon raqamni tasdiqlash (Qayta aloqa)",
+                    text="📱 Telefon raqamni tasdiqlash",
                     request_contact=True,
                 )
             ]
         )
-    rows.extend(
-        [
-            [
-                KeyboardButton(text="💎 Obuna va Tariflar"),
-                KeyboardButton(text="ℹ️ ZehnPro haqida"),
-            ],
-            [
-                KeyboardButton(text="👨‍👩‍👧 Ota-ona ulanishi"),
-                KeyboardButton(text="📊 Farzandim natijasi"),
-            ],
-        ]
-    )
+
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
-        input_field_placeholder="Menyudan tanlang yoki 5 xonali PIN kiriting...",
+        input_field_placeholder="Bo'limni tanlang yoki 5 xonali PIN kiriting...",
     )
+
+
+def get_welcome_inline_keyboard(has_cabinet: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if not has_cabinet:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"🎁 {settings.TRIAL_DAYS} kunlik Bepul Sinov (PRO)",
+                    callback_data="activate_free_trial",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="👨‍👩‍👧 Ota-ona ulanishi",
+                callback_data="menu_parent",
+            ),
+            InlineKeyboardButton(
+                text="ℹ️ Imkoniyatlar",
+                callback_data="menu_about",
+            ),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def send_latest_student_pdf(
-    chat_id: int, student: Student, db: AsyncSession
+    chat_id: int,
+    student: Student,
+    db: AsyncSession,
+    exam_id: Optional[int] = None,
 ) -> bool:
+    """O'quvchining belgilangan yoki eng so'nggi imtihon 'Bilim Rentgeni' PDF ini yuboradi."""
     if not bot_instance:
         return False
 
-    sub_res = await db.execute(
-        select(Submission)
-        .where(Submission.student_id == student.id)
-        .order_by(Submission.id.desc())
-    )
-    sub = sub_res.scalars().first()
+    q = select(Submission).where(Submission.student_id == student.id)
+    if exam_id is not None:
+        q = q.where(Submission.exam_id == exam_id)
+    sub = (await db.execute(q.order_by(Submission.id.desc()))).scalars().first()
     if not sub:
         return False
 
@@ -197,43 +302,57 @@ async def send_latest_student_pdf(
         await db.execute(select(Center).where(Center.id == exam.center_id))
     ).scalar_one_or_none()
 
-    all_subs = (
-        await db.execute(
-            select(Submission)
-            .where(Submission.exam_id == exam.id)
-            .order_by(Submission.score.desc())
+    all_student_ids = (
+        (
+            await db.execute(
+                select(Submission.student_id)
+                .where(Submission.exam_id == exam.id)
+                .order_by(Submission.score.desc())
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     rank = next(
-        (i for i, s in enumerate(all_subs, start=1) if s.student_id == student.id), 1
+        (i for i, sid in enumerate(all_student_ids, start=1) if sid == student.id), 1
     )
 
-    pdf_bytes = PDFGenerator.generate_student_xray_pdf(
-        center_name=center.name if center else settings.PROJECT_NAME,
+    center_name = center.name if center else settings.PROJECT_NAME
+    pdf_bytes = await PDFGenerator.generate_student_xray_pdf_async(
+        center_name=center_name,
         exam_title=exam.title,
         subject=exam.subject,
         scoring_type=exam.scoring_type,
         student_name=student.full_name,
         student_pin=student.unique_pin,
         rank=rank,
-        total_students=len(all_subs),
+        total_students=len(all_student_ids),
         score=sub.score,
         correct_count=sub.correct_count,
         total_questions=exam.total_questions,
         percentage=sub.percentage,
         topic_analysis=sub.topic_analysis,
+        bot_username=settings.BOT_USERNAME,
     )
 
-    filename = f"Rentgen_{student.full_name.replace(' ', '_')}.pdf"
+    safe_fn = (
+        "".join(
+            ch if ch.isalnum() or ch in ("_", "-") else "_"
+            for ch in student.full_name.replace(" ", "_")
+        ).strip("_")
+        or f"student_{student.unique_pin}"
+    )
+    filename = f"Rentgen_{safe_fn}.pdf"
+
     caption = (
         f"📊 <b>BILIM RENTGENI — RASMIY NATIJA</b>\n\n"
-        f"👨‍🎓 O'quvchi: <b>{student.full_name}</b>\n"
-        f"🏫 Markaz: <b>{center.name if center else settings.PROJECT_NAME}</b>\n"
-        f"📝 Imtihon: <b>{exam.title} ({exam.subject})</b>\n"
+        f"👨‍🎓 O'quvchi: <b>{h(student.full_name)}</b>\n"
+        f"🏫 Markaz: <b>{h(center_name)}</b>\n"
+        f"📝 Imtihon: <b>{h(exam.title)} ({h(exam.subject)})</b>\n"
         f"✅ To'g'ri javoblar: <b>{sub.correct_count} / {exam.total_questions}</b> ({sub.percentage}%)\n"
-        f"🏆 Guruhdagi o'rni: <b>{rank}-o'rin</b> ({len(all_subs)} o'quvchi ichida)\n"
+        f"🏆 Guruhdagi o'rni: <b>{rank}-o'rin</b> ({len(all_student_ids)} o'quvchi ichida)\n"
         f"🎯 To'plangan ball: <b>{sub.score} ball</b>\n\n"
-        f"📎 <i>Quyidagi PDF faylda farzandingiz qaysi mavzularda kuchli va qaysi mavzularda qiynalayotgani batafsil ko'rsatilgan.</i>"
+        f"📎 <i>PDF faylda mavzular bo'yicha to'liq tashxis keltirilgan.</i>"
     )
 
     await bot_instance.send_document(
@@ -248,15 +367,27 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
     tg_id = message.from_user.id
     full_name = message.from_user.full_name
 
+    # PIN-kodni taxmin qilish (brute-force) dan himoya
+    try:
+        pin_limiter.hit(f"tg_pin:{tg_id}")
+    except HTTPException:
+        await message.answer(
+            "⏳ <b>Juda ko'p PIN-kod kiritdingiz.</b> Iltimos, 1 daqiqadan so'ng qayta urinib ko'ring."
+        )
+        return
+
     async with AsyncSessionLocal() as db:
-        res = await db.execute(select(Student).where(Student.unique_pin == pin_code))
-        student = res.scalar_one_or_none()
+        student = (
+            await db.execute(select(Student).where(Student.unique_pin == pin_code))
+        ).scalar_one_or_none()
+
+        role, _, _, _ = await _detect_user_role(db, tg_id)
 
         if not student:
             await message.answer(
-                "❌ <b>Bunday PIN-kodli o'quvchi topilmadi!</b>\n\n"
-                "Iltimos, ustozingiz bergan 5 xonali PIN-kodni tekshirib qayta yuboring (Masalan: <code>10001</code>).",
-                reply_markup=get_main_reply_keyboard(tg_id, full_name),
+                "❌ <b>Bunday PIN-kodli o'quvchi topilmadi.</b>\n"
+                "Ustozingiz bergan 5 xonali kodni tekshirib qayta yuboring (masalan: <code>10001</code>).",
+                reply_markup=get_main_reply_keyboard(tg_id, full_name, role=role),
             )
             return
 
@@ -267,59 +398,83 @@ async def _link_parent_by_pin(message: Message, pin_code: str) -> None:
             await db.execute(select(Center).where(Center.id == student.center_id))
         ).scalar_one_or_none()
 
+        new_role = role if role in ("director", "sub_teacher") else "parent"
+        center_name = center.name if center else settings.PROJECT_NAME
+
         await message.answer(
             f"🎉 <b>Muvaffaqiyatli ulandingiz!</b>\n\n"
-            f"👨‍🎓 Farzandingiz: <b>{student.full_name}</b>\n"
-            f"👥 Guruh: <b>{student.group_name}</b>\n"
-            f"🏫 O'quv markazi / Ustoz: <b>{center.name if center else settings.PROJECT_NAME}</b>\n\n"
-            f"🔔 Endi ustoz har safar yangi test tekshirganda, farzandingizning <b>QR-kodli 'Bilim Rentgeni' PDF tahlilnomasi</b> shu yerga avtomatik yuboriladi!",
-            reply_markup=get_main_reply_keyboard(tg_id, full_name),
+            f"👨‍🎓 Farzandingiz: <b>{h(student.full_name)}</b>\n"
+            f"👥 Guruh: <b>{h(student.group_name)}</b>\n"
+            f"🏫 Markaz: <b>{h(center_name)}</b>\n\n"
+            f"🔔 Endi har bir test tahlili (PDF), davomat va to'lov kvitansiyasi shu yerga avtomatik keladi.",
+            reply_markup=get_main_reply_keyboard(tg_id, full_name, role=new_role),
         )
 
         sent = await send_latest_student_pdf(tg_id, student, db)
         if not sent:
             await message.answer(
-                "ℹ️ <i>Hozircha farzandingiz ishtirok etgan test natijalari kiritilmagan. Ustoz testni tekshirishi bilan natija shu yerga keladi!</i>"
+                "ℹ️ <i>Hozircha tekshirilgan test natijalari yo'q. Ustoz testni kiritishi bilan PDF hisobot keladi.</i>"
             )
 
 
 @bot_router.message(Command("admin"))
 async def cmd_bind_superadmin(message: Message):
+    tg_id = message.from_user.id
     parts = (message.text or "").split(maxsplit=1)
+
+    # Parol chat tarixida qolib ketmasligi uchun xabarni darhol o'chiramiz
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
     if len(parts) < 2:
         await message.answer(
-            "🔐 <b>SuperAdmin xabarnomalarini yoqish uchun joriy SuperAdmin paroli bilan yozing:</b>\n"
-            "Masalan: <code>/admin parolingiz</code>"
+            "🔐 SuperAdmin bog'lash: <code>/admin maxfiy_parol</code> ko'rinishida yuboring."
+        )
+        return
+
+    rate_key = f"tg_admin:{tg_id}"
+    try:
+        login_limiter.check(rate_key)
+    except HTTPException:
+        await message.answer(
+            "⏳ Juda ko'p xato urinish! 1 daqiqadan so'ng urinib ko'ring."
         )
         return
 
     input_pwd = parts[1].strip()
-    tg_id = message.from_user.id
-
     async with AsyncSessionLocal() as db:
         admin_rec = await get_or_create_superadmin_record(db)
-        if not _verify_pwd(input_pwd, admin_rec.password_hash):
+        if not await verify_password_async(input_pwd, admin_rec.password_hash):
+            login_limiter.record_failure(rate_key)
             await message.answer("❌ <b>SuperAdmin paroli noto'g'ri!</b>")
             return
 
+        login_limiter.clear(rate_key)
         admin_rec.owner_telegram_id = tg_id
         _runtime_admin_ids.add(tg_id)
         await db.commit()
 
     await message.answer(
-        f"✅ <b>Tabriklaymiz! Siz SuperAdmin sifatida bazaga bog'landingiz!</b>\n\n"
-        f"👤 Login: <code>{admin_rec.login}</code>\n"
-        f"🆔 Telegram ID: <code>{tg_id}</code>\n"
-        f"🔔 <i>Web-paneldan login yoki parolingizni o'zgartirsangiz ham, bot sizdan uzilib qolmaydi!</i>"
+        f"✅ <b>SuperAdmin xabarnomalari yoqildi!</b>\n\n"
+        f"👤 Login: <code>{h(admin_rec.login)}</code>\n"
+        f"🆔 Telegram ID: <code>{tg_id}</code>"
     )
 
 
 @bot_router.message(CommandStart())
 async def cmd_start(message: Message):
     parts = (message.text or "").split(maxsplit=1)
-    if len(parts) > 1 and parts[1].startswith("p_"):
-        pin = parts[1].replace("p_", "").strip()
-        if pin.isdigit():
+    if len(parts) > 1:
+        raw_arg = parts[1].strip()
+        if raw_arg.startswith("pin_"):
+            pin = raw_arg[4:].strip()
+        elif raw_arg.startswith("p_"):
+            pin = raw_arg[2:].strip()
+        else:
+            pin = ""
+        if pin.isdigit() and len(pin) == 5:
             await _link_parent_by_pin(message, pin)
             return
 
@@ -327,69 +482,58 @@ async def cmd_start(message: Message):
     full_name = message.from_user.full_name
 
     async with AsyncSessionLocal() as db:
-        center = (
-            await db.execute(
-                select(Center).where(
-                    Center.owner_telegram_id == tg_id,
-                    Center.plan_type != "superadmin",
-                )
-            )
-        ).scalar_one_or_none()
-        linked_children = (
-            await db.execute(select(Student).where(Student.parent_telegram_id == tg_id))
-        ).scalars().all()
+        role, center, sub_teacher, linked_children = await _detect_user_role(db, tg_id)
 
-    role_badge = "🌟 <b>Status:</b> Yangi foydalanuvchi"
-    need_phone = False
-    if center:
-        status_txt = "Faol ✅" if center.has_valid_subscription else "Muddati tugagan ⏳"
-        role_badge = f"👨‍🏫 <b>Ustoz kabineti:</b> {center.name} ({status_txt})"
-        if not center.phone or center.phone == "-":
-            need_phone = True
-    elif linked_children:
-        names = ", ".join(s.full_name for s in linked_children)
-        role_badge = f"👨‍👩‍👧 <b>Ota-ona:</b> {names}ga ulangan"
+    has_cabinet = role in ("director", "sub_teacher")
+
+    if role == "director" and center:
+        status_txt = (
+            "Faol ✅" if center.has_valid_subscription else "Muddati tugagan ⏳"
+        )
+        plan_txt = (center.plan_type or "pro").upper()
+        role_line = f"🏫 <b>Kabinet:</b> {h(center.name)} ({plan_txt} • {status_txt})"
+    elif role == "sub_teacher" and sub_teacher:
+        role_line = (
+            f"👨‍💼 <b>Fan o'qituvchisi:</b> {h(sub_teacher.full_name)} "
+            f"(Fan: <b>{h(sub_teacher.subject)}</b>)"
+        )
+    elif role == "parent":
+        names = ", ".join(h(s.full_name) for s in linked_children)
+        role_line = f"👨‍👩‍👧 <b>Ota-ona kabineti:</b> {names}"
+    else:
+        role_line = "🌟 <b>Status:</b> Yangi foydalanuvchi"
 
     text = (
-        f"Assalomu alaykum, <b>{full_name}</b>! 👋\n"
-        f"<b>{settings.PROJECT_NAME} — {settings.PROJECT_SLOGAN}</b> platformasiga xush kelibsiz!\n\n"
-        f"{role_badge}\n\n"
-        f"🎯 <b>Platforma imkoniyatlari:</b>\n"
-        f"• <b>👨‍🏫 Ustoz Skaneri (Speed-Pad):</b> Testlarni 6 soniyada tekshirish, kunlik davomat va o'quvchilar qarzdorligi.\n"
-        f"• <b>🏢 Markaz Portali (Direktor):</b> Butun o'quv markazning sof foydasi, ustozlar maoshi (foiz ulushi) va global reyting.\n"
-        f"• <b>👨‍👩‍👧 Ota-onalar:</b> 5 xonali PIN-kod orqali farzand natijalarini PDF shaklda olish.\n\n"
-        f"👇 <i>Pastdagi menyudan o'zingizga kerakli bo'limni tanlang:</i>"
+        f"Assalomu alaykum, <b>{h(full_name)}</b>! 👋\n"
+        f"<b>{h(settings.PROJECT_NAME)}</b> — ta'lim diagnostikasi va aqlli CRM tizimiga xush kelibsiz.\n\n"
+        f"{role_line}\n\n"
+        f"⚡ <b>Speed-Pad 6s</b> — Rash modeli, DTM va PDF Bilim Rentgeni\n"
+        f"🏢 <b>Markaz ERP</b> — Kassa, davomat va ustozlar nazorati\n"
+        f"👨‍👩‍👧 <b>Ota-onalar</b> — 5 xonali PIN-kod yuborib natijalarni kuzatish"
     )
 
     await message.answer(
         text,
         reply_markup=get_main_reply_keyboard(
-            user_id=tg_id, full_name=full_name, ask_phone=need_phone
+            user_id=tg_id, full_name=full_name, role=role
         ),
     )
-
-
-async def _send_about_info(message: Message):
-    tg_id = message.from_user.id
-    full_name = message.from_user.full_name
-    text = (
-        "🚀 <b>ZEHNPRO — ZAMONAVIY TA'LIM DIAGNOSTIKASI VA CRM</b>\n\n"
-        "1️⃣ <b>USTOZ VA REPETITORLAR UCHUN:</b>\n"
-        "• Kamera va skanerlarsiz <b>Speed-Pad 6s</b> klaviaturasi yordamida 1 ta o'quvchi varag'ini <b>6 soniyada</b> tekshirasiz.\n"
-        "• Tizim avtomatik tarzda <b>DTM (3.1 / 2.1)</b>, <b>Rash Modeli</b> yoki <b>Standart</b> usulda ballarni hisoblaydi.\n\n"
-        "2️⃣ <b>O'QUV MARKAZ DIREKTORLARI UCHUN:</b>\n"
-        "• Markazning sof foydasi, fan o'qituvchilarining maosh ulushi (Payroll), guruhlar rentabelligi va global reyting.\n\n"
-        "3️⃣ <b>OTA-ONALAR UCHUN:</b>\n"
-        "• Ota-ona farzandining 5 xonali PIN-kodini botga 1 marta kiritadi va barcha test, to'lov kvitansiyasi hamda davomat ma'lumotlarini oladi."
-    )
     await message.answer(
-        text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
+        "👇 <i>Tezkor harakatlar:</i>",
+        reply_markup=get_welcome_inline_keyboard(has_cabinet=has_cabinet),
     )
 
 
-@bot_router.message(F.text == "ℹ️ ZehnPro haqida")
-async def msg_about(message: Message):
-    await _send_about_info(message)
+async def _send_about_info(message: Message) -> None:
+    text = (
+        "🚀 <b>ZEHNPRO 3.0 IMKONIYATLARI</b>\n\n"
+        "⚡ <b>Speed-Pad 6s:</b> Skanersiz, 30 talik testni 6 soniyada ovozli va rangli tekshirish.\n"
+        "📐 <b>Rash Modeli & DTM:</b> Milliy Sertifikat (A+, A, B+) va DTM ballarini avtomatik hisoblash.\n"
+        "📄 <b>Bilim Rentgeni PDF:</b> O'quvchining mavzular kesimidagi tahlili 1 klikda ota-onaga boradi.\n"
+        "💳 <b>Kassa & Davomat:</b> Oylik qarzlar, rasmiy kvitansiya va dars qoldirganlarga avto-xabar.\n"
+        "🔒 <b>Ustozlar Izolyatsiyasi:</b> Har bir fan ustozi faqat o'z guruhi va maosh ulushini ko'radi."
+    )
+    await message.answer(text)
 
 
 @bot_router.callback_query(F.data == "menu_about")
@@ -399,7 +543,9 @@ async def cb_about(call: CallbackQuery):
         await _send_about_info(call.message)
 
 
-async def _send_subscription_info(user_id: int, full_name: str, target_msg: Message):
+async def _send_subscription_info(
+    user_id: int, full_name: str, target_msg: Message
+) -> None:
     async with AsyncSessionLocal() as db:
         center = (
             await db.execute(
@@ -443,25 +589,22 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
         status_badge = (
             "✅ <b>FAOL</b>"
             if center.has_valid_subscription
-            else "⛔ <b>MUDDATI TUGAGAN / BLOKLANGAN</b>"
+            else "⛔ <b>MUDDATI TUGAGAN</b>"
         )
 
         cabinet_block = (
-            f"🪪 <b>SIZNING SHAXSIY OBUNA PASPORTINGIZ:</b>\n"
-            f"• Kabinet nomi: <b>{center.name}</b>\n"
-            f"• Login: <code>{center.login}</code>\n"
-            f"• Telefon: <b>{center.phone or 'Kiritilmagan'}</b>\n"
+            f"🪪 <b>OBUNA PASPORTINGIZ</b>\n"
+            f"• Kabinet: <b>{h(center.name)}</b>\n"
+            f"• Tarif: <b>{(center.plan_type or 'pro').upper()}</b> ({status_badge})\n"
+            f"• Muddat: <b>{sub_str} gacha</b> ({days_left} kun qoldi)\n"
+            f"• Baza: <b>{stud_count}</b> o'quvchi • <b>{exam_count}</b> imtihon\n"
             f"• Telegram ID: <code>{user_id}</code>\n"
-            f"• Joriy tarif: <b>{(center.plan_type or 'pro').upper()}</b>\n"
-            f"• Holati: {status_badge}\n"
-            f"• Amal qilish muddati: <b>{sub_str} gacha</b> ({days_left} kun qoldi)\n"
-            f"• Bazangizda: <b>{stud_count} ta o'quvchi</b> | <b>{exam_count} ta imtihon</b>\n"
         )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="💳 Obunani uzaytirish / Admin bilan bog'lanish",
+                        text="💳 Obunani uzaytirish / Tarifni oshirish",
                         callback_data="request_paid_sub",
                     )
                 ]
@@ -469,21 +612,21 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
         )
     else:
         cabinet_block = (
-            f"ℹ️ <b>Sizda hali Ustoz kabineti faollashtirilmagan.</b>\n"
-            f"• Sizning Telegram ID raqamingiz: <code>{user_id}</code>\n"
-            f"• Quyidagi <b>«🎁 {settings.TRIAL_DAYS} kunlik PRO Sinovni Yoqish»</b> tugmasini bosib, hoziroq bepul shaxsiy kabinet ochishingiz mumkin!\n"
+            f"ℹ️ <b>Sizda hali Ustoz kabineti ochilmagan.</b>\n"
+            f"• Telegram ID: <code>{user_id}</code>\n"
+            f"• Quyidagi tugma orqali <b>{settings.TRIAL_DAYS} kunlik bepul sinovni</b> hoziroq yoqing!\n"
         )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text=f"🎁 {settings.TRIAL_DAYS} kunlik PRO Sinovni Yoqish (Bepul)",
+                        text=f"🎁 {settings.TRIAL_DAYS} kunlik Bepul Sinovni Yoqish",
                         callback_data="activate_free_trial",
                     )
                 ],
                 [
                     InlineKeyboardButton(
-                        text="💳 To'liq obuna sotib olish (Admin)",
+                        text="💳 Pullik tarifga ulanish",
                         callback_data="request_paid_sub",
                     )
                 ],
@@ -491,19 +634,16 @@ async def _send_subscription_info(user_id: int, full_name: str, target_msg: Mess
         )
 
     pricing_block = (
-        f"\n💎 <b>ZEHNPRO OBUNA TARIFLARI:</b>\n\n"
-        f"1️⃣ <b>🎁 SINOV (TRIAL) — BEPUL ({settings.TRIAL_DAYS} kun, {settings.LIMIT_TRIAL_STUDENTS} o'quvchigacha)</b>\n"
-        f"• Tizimni to'liq sinab ko'rish, Speed-Pad 6s va QR-kodli PDF generatsiya.\n\n"
-        f"2️⃣ <b>🚀 REPETITOR PRO — {settings.PRICE_PRO:,} so'm / oy ({settings.LIMIT_PRO_STUDENTS} o'quvchigacha)</b>\n"
-        f"• Shaxsiy kabinet, cheksiz imtihonlar, davomat va qarzlar CRM, Ota-onalarga Telegram orqali PDF yuborish.\n\n"
-        f"3️⃣ <b>🏢 O'QUV MARKAZ MAX — {settings.PRICE_ENTERPRISE:,} so'm / oy (Cheksiz)</b>\n"
-        f"• Katta o'quv markazlari uchun: Direktor moliya portali, fan o'qituvchilarini (Sub-Teachers) qo'shish va 24/7 yordam."
+        f"\n💎 <b>TARIFLAR:</b>\n"
+        f"• <b>Sinov (Trial):</b> Bepul — {settings.TRIAL_DAYS} kun ({settings.LIMIT_TRIAL_STUDENTS} o'quvchi)\n"
+        f"• <b>Repetitor PRO:</b> {settings.PRICE_PRO:,} so'm/oy ({settings.LIMIT_PRO_STUDENTS} o'quvchi)\n"
+        f"• <b>Markaz MAX:</b> {settings.PRICE_ENTERPRISE:,} so'm/oy (Cheksiz + Ustozlar + Moliya ERP)"
     )
 
     await target_msg.answer(cabinet_block + pricing_block, reply_markup=kb)
 
 
-@bot_router.message(F.text == "💎 Obuna va Tariflar")
+@bot_router.message(F.text.in_(["💎 Obuna va Tariflar", "💎 Ustoz kabineti ochish"]))
 @bot_router.message(Command("sub", "tarif"))
 async def msg_subscription(message: Message):
     await _send_subscription_info(
@@ -542,10 +682,11 @@ async def cb_activate_trial(call: CallbackQuery):
             return
 
         login_str = f"tg_{user_id}"
+        random_hash = await hash_password_async(generate_random_password())
         new_center = Center(
-            name=f"{full_name} kabineti",
+            name=f"{full_name[:120]} kabineti",
             login=login_str,
-            password_hash=get_password_hash(str(user_id)),
+            password_hash=random_hash,
             owner_telegram_id=user_id,
             plan_type="trial",
             is_active=True,
@@ -557,11 +698,10 @@ async def cb_activate_trial(call: CallbackQuery):
         await db.refresh(new_center)
 
         admin_alert = (
-            f"🔥 <b>YANGI USTOZ SINOV (TRIAL) KABINET OCHDI!</b>\n\n"
-            f"👨‍🏫 Ustoz: <b>{full_name}</b>\n"
-            f"🔗 Username: {username_str}\n"
+            f"🔥 <b>YANGI USTOZ SINOV (TRIAL) OCHDI!</b>\n\n"
+            f"👨‍🏫 Ustoz: <b>{h(full_name)}</b>\n"
+            f"🔗 Username: {h(username_str)}\n"
             f"🆔 Telegram ID: <code>{user_id}</code>\n"
-            f"🔑 Login: <code>{login_str}</code>\n"
             f"⏳ Obuna: <b>{settings.TRIAL_DAYS} kunlik Trial</b>"
         )
         await notify_superadmins(
@@ -573,13 +713,13 @@ async def cb_activate_trial(call: CallbackQuery):
     await call.answer("🎉 Sinov kabinetingiz faollashtirildi!", show_alert=True)
     if call.message:
         await call.message.answer(
-            f"🎉 <b>Tabriklaymiz! Sizga {settings.TRIAL_DAYS} kunlik bepul Sinov kabineti ochildi!</b>\n\n"
-            "📞 <i>Pastdagi <b>«📱 Telefon raqamni tasdiqlash»</b> tugmasini bosing:</i>",
+            f"🎉 <b>{settings.TRIAL_DAYS} kunlik bepul Sinov kabineti ochildi!</b>\n\n"
+            f"Pastdagi <b>«⚡ Ustoz Skaneri»</b> tugmasini bosib darhol ishni boshlashingiz mumkin.\n"
+            f"<i>Qayta aloqa uchun telefon raqamingizni tasdiqlab qo'ysangiz, admin yordam bera oladi:</i>",
             reply_markup=get_main_reply_keyboard(
-                user_id=user_id, full_name=full_name, ask_phone=True
+                user_id=user_id, full_name=full_name, role="director", ask_phone=True
             ),
         )
-        await _send_subscription_info(user_id, full_name, call.message)
 
 
 @bot_router.message(F.contact)
@@ -594,27 +734,27 @@ async def msg_contact_received(message: Message):
         phone = "+" + phone
 
     async with AsyncSessionLocal() as db:
-        center = (
-            await db.execute(
-                select(Center).where(
-                    Center.owner_telegram_id == user.id,
-                    Center.plan_type != "superadmin",
-                )
-            )
-        ).scalar_one_or_none()
+        role, center, sub_teacher, _ = await _detect_user_role(db, user.id)
 
         if center:
-            center.phone = phone
+            center.phone = phone[:30]
             await db.commit()
             center_id = center.id
             center_name = center.name
+            final_role = "director"
+        elif sub_teacher:
+            # Fan ustozi kontakt yuborsa, uning uchun axlat markaz ochmaymiz!
+            center_id = sub_teacher.center_id
+            center_name = f"{sub_teacher.full_name} (Fan ustozi)"
+            final_role = "sub_teacher"
         else:
             login_str = f"tg_{user.id}"
+            random_hash = await hash_password_async(generate_random_password())
             new_center = Center(
-                name=f"{user.full_name} kabineti",
-                phone=phone,
+                name=f"{user.full_name[:120]} kabineti",
+                phone=phone[:30],
                 login=login_str,
-                password_hash=get_password_hash(str(user.id)),
+                password_hash=random_hash,
                 owner_telegram_id=user.id,
                 plan_type="trial",
                 is_active=True,
@@ -626,13 +766,14 @@ async def msg_contact_received(message: Message):
             await db.refresh(new_center)
             center_id = new_center.id
             center_name = new_center.name
+            final_role = "director"
 
         username_str = f"@{user.username}" if user.username else "Yo'q"
         admin_alert = (
             f"📞 <b>USTOZ TELEFON RAQAMINI TASDIQLADI!</b>\n\n"
-            f"👨‍🏫 Ustoz: <b>{user.full_name}</b> ({center_name})\n"
-            f"📱 Telefon: <b>{phone}</b>\n"
-            f"🔗 Username: {username_str}\n"
+            f"👨‍🏫 Foydalanuvchi: <b>{h(user.full_name)}</b> ({h(center_name)})\n"
+            f"📱 Telefon: <b>{h(phone)}</b>\n"
+            f"🔗 Username: {h(username_str)}\n"
             f"🆔 Telegram ID: <code>{user.id}</code>"
         )
         await notify_superadmins(
@@ -642,9 +783,12 @@ async def msg_contact_received(message: Message):
         )
 
     await message.answer(
-        f"✅ <b>Rahmat! Telefon raqamingiz ({phone}) tasdiqlandi.</b>",
+        f"✅ <b>Rahmat! Telefon raqamingiz ({h(phone)}) tasdiqlandi.</b>",
         reply_markup=get_main_reply_keyboard(
-            user_id=user.id, full_name=user.full_name, ask_phone=False
+            user_id=user.id,
+            full_name=user.full_name,
+            role=final_role,
+            ask_phone=False,
         ),
     )
 
@@ -655,23 +799,16 @@ async def cb_request_paid_sub(call: CallbackQuery):
     username_str = f"@{user.username}" if user.username else "Yo'q"
 
     async with AsyncSessionLocal() as db:
-        center = (
-            await db.execute(
-                select(Center).where(
-                    Center.owner_telegram_id == user.id,
-                    Center.plan_type != "superadmin",
-                )
-            )
-        ).scalar_one_or_none()
-
+        role, center, _, _ = await _detect_user_role(db, user.id)
         phone_str = center.phone if (center and center.phone) else "Kiritilmagan"
+        need_phone = not (center and center.phone and center.phone != "-")
         kb = get_admin_manage_keyboard(center.id, user.id) if center else None
 
         alert_text = (
             f"💳 <b>OBUNA SOTIB OLISH / UZAYTIRISH SO'ROVI!</b>\n\n"
-            f"👨‍🏫 Foydalanuvchi: <b>{user.full_name}</b>\n"
-            f"📱 Telefon: <b>{phone_str}</b>\n"
-            f"🔗 Username: {username_str}\n"
+            f"👨‍🏫 Foydalanuvchi: <b>{h(user.full_name)}</b>\n"
+            f"📱 Telefon: <b>{h(phone_str)}</b>\n"
+            f"🔗 Username: {h(username_str)}\n"
             f"🆔 Telegram ID: <code>{user.id}</code>"
         )
         await notify_superadmins(alert_text, db, reply_markup=kb)
@@ -679,9 +816,12 @@ async def cb_request_paid_sub(call: CallbackQuery):
     await call.answer("So'rovingiz adminga yuborildi!", show_alert=True)
     if call.message:
         await call.message.answer(
-            "✅ <b>Obuna bo'yicha so'rovingiz SuperAdminga yuborildi!</b>",
+            "✅ <b>So'rovingiz SuperAdminga yuborildi!</b> Tez orada siz bilan bog'lanamiz.",
             reply_markup=get_main_reply_keyboard(
-                user_id=user.id, full_name=user.full_name, ask_phone=True
+                user_id=user.id,
+                full_name=user.full_name,
+                role=role,
+                ask_phone=need_phone,
             ),
         )
 
@@ -691,15 +831,30 @@ async def cb_admin_quick_sub(call: CallbackQuery):
     async with AsyncSessionLocal() as db:
         admin_ids = await get_admin_chat_ids(db)
         if call.from_user.id not in admin_ids:
-            await call.answer("⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True)
+            await call.answer(
+                "⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True
+            )
             return
 
-        _, center_id_str, plan_type, days_str = call.data.split(":")
+        parts = call.data.split(":")
+        if len(parts) != 4:
+            await call.answer("Noto'g'ri buyruq!", show_alert=True)
+            return
+
+        _, center_id_str, plan_type, days_str = parts
+        if plan_type not in ("trial", "pro", "enterprise"):
+            await call.answer("Noto'g'ri tarif!", show_alert=True)
+            return
+
         center_id = int(center_id_str)
-        days = int(days_str)
+        days = max(1, min(3650, int(days_str)))
 
         center = (
-            await db.execute(select(Center).where(Center.id == center_id))
+            await db.execute(
+                select(Center).where(
+                    Center.id == center_id, Center.plan_type != "superadmin"
+                )
+            )
         ).scalar_one_or_none()
         if not center:
             await call.answer("Markaz topilmadi!", show_alert=True)
@@ -724,15 +879,18 @@ async def cb_admin_quick_sub(call: CallbackQuery):
         owner_tg = center.owner_telegram_id
         center_name = center.name
 
-    await call.answer(f"✅ {center_name}: +{days} kun ({plan_type.upper()}) yoqildi!", show_alert=True)
+    await call.answer(
+        f"✅ {center_name}: +{days} kun ({plan_type.upper()}) yoqildi!",
+        show_alert=True,
+    )
 
     if owner_tg and bot_instance:
         try:
             await bot_instance.send_message(
                 chat_id=owner_tg,
                 text=(
-                    f"🎉 <b>TABRIKLAYMIZ! OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
-                    f"🏫 Kabinet: <b>{center_name}</b>\n"
+                    f"🎉 <b>OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
+                    f"🏫 Kabinet: <b>{h(center_name)}</b>\n"
                     f"💎 Tarif: <b>{plan_type.upper()}</b>\n"
                     f"📅 Yangi muddat: <b>{sub_str} gacha</b> (+{days} kun)"
                 ),
@@ -746,12 +904,18 @@ async def cb_admin_quick_toggle(call: CallbackQuery):
     async with AsyncSessionLocal() as db:
         admin_ids = await get_admin_chat_ids(db)
         if call.from_user.id not in admin_ids:
-            await call.answer("⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True)
+            await call.answer(
+                "⛔ Ruxsat yo'q! Faqat SuperAdmin uchun.", show_alert=True
+            )
             return
 
         center_id = int(call.data.split(":")[1])
         center = (
-            await db.execute(select(Center).where(Center.id == center_id))
+            await db.execute(
+                select(Center).where(
+                    Center.id == center_id, Center.plan_type != "superadmin"
+                )
+            )
         ).scalar_one_or_none()
         if not center:
             await call.answer("Markaz topilmadi!", show_alert=True)
@@ -764,29 +928,15 @@ async def cb_admin_quick_toggle(call: CallbackQuery):
     await call.answer(f"{center.name}: {state_txt}", show_alert=True)
 
 
-async def _send_parent_guide(message: Message):
-    tg_id = message.from_user.id
-    full_name = message.from_user.full_name
-    text = (
-        "👨‍👩‍👧 <b>OTA-ONALAR UCHUN ULANISH YO'RIQNOMASI:</b>\n\n"
-        "1️⃣ Farzandingiz o'qiydigan ustozdan <b>5 xonali shaxsiy PIN-kodni</b> so'rang.\n"
-        "2️⃣ O'sha <b>5 xonali raqamni</b> (masalan: <code>10001</code>) xuddi shu chatga yozib yuboring."
-    )
-    await message.answer(
-        text, reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name)
-    )
-
-
-@bot_router.message(F.text == "👨‍👩‍👧 Ota-ona ulanishi")
-async def msg_parent_guide(message: Message):
-    await _send_parent_guide(message)
-
-
 @bot_router.callback_query(F.data == "menu_parent")
 async def cb_parent_guide(call: CallbackQuery):
     await call.answer()
     if call.message:
-        await _send_parent_guide(call.message)
+        await call.message.answer(
+            "👨‍👩‍👧 <b>OTA-ONALAR UCHUN ULANISH:</b>\n\n"
+            "1️⃣ Ustozingizdan farzandingizning <b>5 xonali PIN-kodini</b> oling.\n"
+            "2️⃣ O'sha 5 xonali raqamni (masalan: <code>10001</code>) shu chatga yuboring — natijalar avtomatik ulangan bo'ladi."
+        )
 
 
 @bot_router.message(F.text == "📊 Farzandim natijasi")
@@ -794,15 +944,13 @@ async def msg_my_child_results(message: Message):
     tg_id = message.from_user.id
     full_name = message.from_user.full_name
     async with AsyncSessionLocal() as db:
-        students = (
-            await db.execute(select(Student).where(Student.parent_telegram_id == tg_id))
-        ).scalars().all()
+        role, _, _, students = await _detect_user_role(db, tg_id)
 
         if not students:
             await message.answer(
-                "ℹ️ <b>Siz hali hech qaysi o'quvchiga ulanmagansiz!</b>\n\n"
-                "Farzandingiz ustozidan <b>5 xonali PIN-kodni</b> olib, shu yerga yozib yuboring.",
-                reply_markup=get_main_reply_keyboard(user_id=tg_id, full_name=full_name),
+                "ℹ️ <b>Siz hali o'quvchiga ulanmagansiz.</b>\n"
+                "Farzandingiz ustozidan <b>5 xonali PIN-kodni</b> olib shu chatga yuboring.",
+                reply_markup=get_main_reply_keyboard(tg_id, full_name, role=role),
             )
             return
 
@@ -813,9 +961,9 @@ async def msg_my_child_results(message: Message):
                 sent_any = True
 
         if not sent_any:
-            names = ", ".join(s.full_name for s in students)
+            names = ", ".join(h(s.full_name) for s in students)
             await message.answer(
-                f"👨‍🎓 Siz <b>{names}</b> profiliga ulangansiz.\n"
+                f"👨‍🎓 Ulangan o'quvchi: <b>{names}</b>\n"
                 f"⏳ Hozircha tekshirilgan test natijalari mavjud emas."
             )
 
@@ -828,9 +976,12 @@ async def msg_pin_code_handler(message: Message):
 
 @bot_router.message()
 async def fallback_handler(message: Message):
+    tg_id = message.from_user.id
+    async with AsyncSessionLocal() as db:
+        role, _, _, _ = await _detect_user_role(db, tg_id)
     await message.answer(
-        "👇 Pastdagi menyudan kerakli bo'limni tanlang yoki farzandingizning <b>5 xonali PIN-kodini</b> yuboring:",
+        "👇 Pastdagi menyudan kerakli bo'limni tanlang yoki <b>5 xonali PIN-kodni</b> yuboring:",
         reply_markup=get_main_reply_keyboard(
-            user_id=message.from_user.id, full_name=message.from_user.full_name
+            user_id=tg_id, full_name=message.from_user.full_name, role=role
         ),
     )

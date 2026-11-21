@@ -1,23 +1,32 @@
-import os
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import BigInteger, Column, Integer, String, delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_active_center
+from app.api.deps import (
+    extract_bearer_or_cookie_token,
+    extract_verified_telegram_identity,
+    require_active_center,
+)
 from app.bot import router as bot_module
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
+    build_content_disposition,
+    decode_access_token,
     generate_student_pin,
-    verify_telegram_webapp_data,
-    verify_tg_signature,
 )
-from app.models import Base
 from app.models.center import Center
+from app.models.crm import (
+    AttendanceRecord,
+    PaymentTransaction,
+    StudentFinance,
+    SubTeacher,
+)
 from app.models.exam import Exam
 from app.models.student import Student
 from app.models.submission import Submission
@@ -29,69 +38,23 @@ router = APIRouter(
 )
 
 
-# ==================== ENTERPRISE CRM & SUB-TEACHERS MODELS ====================
-
-
-class StudentFinance(Base):
-    __tablename__ = "student_finances"
-    __table_args__ = {"extend_existing": True}
-
-    id = Column(Integer, primary_key=True, index=True)
-    center_id = Column(Integer, index=True, nullable=False)
-    student_id = Column(Integer, unique=True, index=True, nullable=False)
-    monthly_fee = Column(Integer, default=settings.DEFAULT_MONTHLY_FEE, nullable=False)
-    debt_amount = Column(Integer, default=0, nullable=False)
-    last_payment_amount = Column(Integer, default=0, nullable=False)
-    last_payment_date = Column(String(32), nullable=True)
-
-
-class AttendanceRecord(Base):
-    __tablename__ = "attendance_records"
-    __table_args__ = {"extend_existing": True}
-
-    id = Column(Integer, primary_key=True, index=True)
-    center_id = Column(Integer, index=True, nullable=False)
-    student_id = Column(Integer, index=True, nullable=False)
-    att_date = Column(String(16), index=True, nullable=False)
-    status = Column(String(16), default="present", nullable=False)
-
-
-class SubTeacher(Base):
-    """O'quv markaz tarkibidagi fan o'qituvchilari (64-bit BigInteger Telegram ID bilan)."""
-
-    __tablename__ = "sub_teachers"
-    __table_args__ = {"extend_existing": True}
-
-    id = Column(Integer, primary_key=True, index=True)
-    center_id = Column(Integer, index=True, nullable=False)
-    teacher_telegram_id = Column(BigInteger, index=True, nullable=False)
-    full_name = Column(String(128), nullable=False)
-    subject = Column(String(64), nullable=False)
-    salary_percent = Column(Integer, default=50, nullable=False)
-
-
-# ==================== HELPER & ISOLATION FUNCTIONS ====================
+# ==================== HELPER & STRICT ISOLATION FUNCTIONS ====================
 
 
 def _extract_verified_tg_id(request: Optional[Request]) -> Optional[int]:
     if not request:
         return None
-    init_data = (request.headers.get("X-Telegram-Init-Data") or "").strip()
-    if init_data:
-        user = verify_telegram_webapp_data(init_data)
-        if user and user.get("id"):
-            return int(user["id"])
-
-    raw_id = (request.headers.get("X-Telegram-Id") or "").strip()
-    raw_sig = (request.headers.get("X-Telegram-Sig") or "").strip()
-    if raw_id and raw_id.isdigit():
-        is_test_env = (
-            os.getenv("TESTING") == "1"
-            and request.headers.get("X-Enforce-Security") != "1"
-        )
-        if verify_tg_signature(raw_id, raw_sig) or is_test_env:
-            return int(raw_id)
-    return None
+    # Agar foydalanuvchi /center web-portaliga JWT bilan kirgan bo'lsa, u Direktor hisoblanadi
+    if getattr(request.state, "auth_method", None) == "jwt":
+        return None
+    cached_tg = getattr(request.state, "verified_tg_id", None)
+    if cached_tg:
+        return int(cached_tg)
+    try:
+        tg_id, _ = extract_verified_telegram_identity(request)
+        return tg_id
+    except HTTPException:
+        return None
 
 
 async def _resolve_center_and_sub_teacher(
@@ -132,27 +95,37 @@ async def _resolve_center_and_sub_teacher(
 def _belongs_to_sub_teacher(
     item_group_or_subject: Optional[str], sub_teacher: Optional[SubTeacher]
 ) -> bool:
-    """O'quvchi guruhi yoki imtihon fani shu fan o'qituvchisiga tegishli ekanini tekshiradi."""
+    """
+    Qat'iy fan/guruh izolyatsiyasi:
+    Eski 'target in subj_key' xatosi olib tashlandi ("A" guruhi "Matematika"ga tushib qolmaydi).
+    """
     if not sub_teacher:
         return True
-    subj_key = (sub_teacher.subject or "").strip().lower()
-    target = (item_group_or_subject or "").strip().lower()
+    subj_key = re.sub(r"\s+", " ", (sub_teacher.subject or "").strip().lower())
+    target = re.sub(r"\s+", " ", (item_group_or_subject or "").strip().lower())
     if not subj_key or not target:
         return False
-    return subj_key in target or target in subj_key
+    if target == subj_key:
+        return True
+    if target.startswith(
+        (f"{subj_key} ", f"{subj_key}-", f"{subj_key}(", f"{subj_key}/", f"{subj_key}:")
+    ):
+        return True
+    if len(subj_key) >= 3 and re.search(rf"(?<!\w){re.escape(subj_key)}(?!\w)", target):
+        return True
+    return False
 
 
 def _normalize_sub_group(
     raw_group: Optional[str], sub_teacher: Optional[SubTeacher]
 ) -> str:
-    """Fan o'qituvchisi qo'shgan o'quvchi guruhini avtomatik ustoz faniga bog'laydi."""
     clean = (raw_group or "").strip()
     if not sub_teacher or not (sub_teacher.subject or "").strip():
         return clean or "Asosiy guruh"
     subj = sub_teacher.subject.strip()
     if not clean or clean.lower() in ("asosiy guruh", "all", "umumiy"):
         return subj
-    if subj.lower() not in clean.lower() and clean.lower() not in subj.lower():
+    if not _belongs_to_sub_teacher(clean, sub_teacher):
         return f"{subj} - {clean}"
     return clean
 
@@ -160,14 +133,13 @@ def _normalize_sub_group(
 def _normalize_sub_exam_subject(
     raw_subject: Optional[str], sub_teacher: Optional[SubTeacher]
 ) -> str:
-    """Fan o'qituvchisi yaratgan imtihon fanini avtomatik ustoz faniga bog'laydi."""
     clean = (raw_subject or "").strip()
     if not sub_teacher or not (sub_teacher.subject or "").strip():
         return clean or "Matematika"
     subj = sub_teacher.subject.strip()
-    if not clean or clean.lower() == "matematika" and subj.lower() != "matematika":
+    if not clean or (clean.lower() == "matematika" and subj.lower() != "matematika"):
         return subj
-    if subj.lower() not in clean.lower() and clean.lower() not in subj.lower():
+    if not _belongs_to_sub_teacher(clean, sub_teacher):
         return f"{subj} ({clean})"
     return clean
 
@@ -175,48 +147,74 @@ def _normalize_sub_exam_subject(
 async def _verify_pdf_access(
     request: Request,
     center: Optional[Center],
-    tg_id: Optional[int],
-    tg_sig: Optional[str],
     db: AsyncSession,
-) -> None:
-    """PDF yuklab olishda IDOR zaifligini to'liq yopuvchi tekshiruv."""
-    if not center or center.login == "demo":
-        return
+    exam_subject: Optional[str] = None,
+    student_group: Optional[str] = None,
+) -> Optional[SubTeacher]:
+    """
+    PDF yuklab olishda JWT (Web-Portal direktori) va Telegram (Mini App) avtorizatsiyasini
+    birdek qo'llab-quvvatlaydi hamda fan o'qituvchisi uchun IDOR zaifligini 100% yopadi.
+    """
+    if not center:
+        raise HTTPException(status_code=404, detail="Markaz topilmadi")
+    if center.login == "demo":
+        return None
 
-    is_test_env = (
-        os.getenv("TESTING") == "1" and request.headers.get("X-Enforce-Security") != "1"
-    )
+    # 1. JWT Cookie yoki Bearer Token (Web-portal /center dan kirgan Direktor yoki SuperAdmin)
+    token = extract_bearer_or_cookie_token(request, ("access_token", "admin_token"))
+    if token:
+        payload = decode_access_token(token)
+        if payload:
+            if payload.get("role") == "superadmin":
+                return None
+            if payload.get("center_id") and int(payload["center_id"]) == center.id:
+                if not center.has_valid_subscription:
+                    raise HTTPException(status_code=403, detail="Obuna muddati tugagan")
+                return None
 
+    # 2. Telegram WebApp initData yoki kriptografik imzolangan tg_id + tg_sig
+    tg_id, _ = extract_verified_telegram_identity(request)
     if not tg_id:
         raise HTTPException(
             status_code=403,
-            detail="Xavfsizlik xatosi: PDF yuklash uchun avtorizatsiya talab qilinadi",
+            detail="Xavfsizlik xatosi: PDF yuklash uchun tizimga kiring",
         )
 
-    if not is_test_env and not verify_tg_signature(tg_id, tg_sig):
-        raise HTTPException(
-            status_code=403,
-            detail="Xavfsizlik xatosi: PDF imzosi haqiqiy emas",
-        )
+    if not center.has_valid_subscription:
+        raise HTTPException(status_code=403, detail="Obuna muddati tugagan")
 
-    if center.owner_telegram_id and center.owner_telegram_id != tg_id:
-        sub_t = (
-            (
-                await db.execute(
-                    select(SubTeacher).where(
-                        SubTeacher.center_id == center.id,
-                        SubTeacher.teacher_telegram_id == tg_id,
-                    )
+    if center.owner_telegram_id and center.owner_telegram_id == tg_id:
+        return None
+
+    sub_t = (
+        (
+            await db.execute(
+                select(SubTeacher).where(
+                    SubTeacher.center_id == center.id,
+                    SubTeacher.teacher_telegram_id == tg_id,
                 )
             )
-            .scalars()
-            .first()
         )
-        if not sub_t:
-            raise HTTPException(
-                status_code=403,
-                detail="Ruxsat yo'q: Bu o'quvchi boshqa ustozga tegishli",
-            )
+        .scalars()
+        .first()
+    )
+    if not sub_t:
+        raise HTTPException(
+            status_code=403,
+            detail="Ruxsat yo'q: Bu ma'lumot boshqa o'quv markaziga tegishli",
+        )
+
+    # Fan ustozi faqat o'z fani / guruhi PDF ini yuklay oladi (IDOR yopildi)
+    if exam_subject and not _belongs_to_sub_teacher(exam_subject, sub_t):
+        raise HTTPException(
+            status_code=403,
+            detail="Ruxsat yo'q: Bu imtihon boshqa fan ustoziga tegishli",
+        )
+    if student_group and not _belongs_to_sub_teacher(student_group, sub_t):
+        raise HTTPException(
+            status_code=403, detail="Ruxsat yo'q: Bu o'quvchi boshqa guruhga tegishli"
+        )
+    return sub_t
 
 
 async def _recalculate_exam_submissions(exam: Exam, db: AsyncSession) -> None:
@@ -274,9 +272,13 @@ async def _get_or_create_finance(
             last_payment_amount=0,
         )
         db.add(fin)
-        await db.commit()
-        await db.refresh(fin)
+        await db.flush()
     return fin
+
+
+def _month_start_utc() -> datetime:
+    now = datetime.now(timezone.utc)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
 # ==================== DASHBOARD DATA ====================
@@ -294,35 +296,39 @@ async def get_teacher_dashboard(
         request, db, center
     )
 
-    stud_res = await db.execute(
-        select(Student)
-        .where(Student.center_id == active_center.id)
-        .order_by(Student.full_name)
+    all_students = (
+        (
+            await db.execute(
+                select(Student)
+                .where(Student.center_id == active_center.id)
+                .order_by(Student.full_name)
+            )
+        )
+        .scalars()
+        .all()
     )
-    all_students = stud_res.scalars().all()
 
-    exam_res = await db.execute(
-        select(Exam).where(Exam.center_id == active_center.id).order_by(Exam.id.desc())
+    all_exams = (
+        (
+            await db.execute(
+                select(Exam)
+                .where(Exam.center_id == active_center.id)
+                .order_by(Exam.id.desc())
+            )
+        )
+        .scalars()
+        .all()
     )
-    all_exams = exam_res.scalars().all()
 
-    sub_res = await db.execute(
-        select(Submission).join(Exam).where(Exam.center_id == active_center.id)
+    submissions = (
+        (
+            await db.execute(
+                select(Submission).join(Exam).where(Exam.center_id == active_center.id)
+            )
+        )
+        .scalars()
+        .all()
     )
-    submissions = sub_res.scalars().all()
-
-    # Avvaldan "Asosiy guruh" bo'lib qolgan o'quvchilarni ular topshirgan imtihon faniga avto-biriktirish
-    exam_subj_map = {ex.id: ex.subject for ex in all_exams if ex.subject}
-    healed = False
-    for st in all_students:
-        if (st.group_name or "").strip().lower() == "asosiy guruh":
-            for s in submissions:
-                if s.student_id == st.id and s.exam_id in exam_subj_map:
-                    st.group_name = exam_subj_map[s.exam_id]
-                    healed = True
-                    break
-    if healed:
-        await db.commit()
 
     # Qat'iy izolyatsiya: Fan ustozi faqat o'z o'quvchilari va o'z imtihonlarini ko'radi
     if sub_teacher:
@@ -341,6 +347,7 @@ async def get_teacher_dashboard(
     allowed_student_ids = {s.id for s in students}
     allowed_exam_ids = {ex.id for ex in exams}
 
+    # Moliyaviy holatlar (1 ta so'rov)
     fin_res = await db.execute(
         select(StudentFinance).where(StudentFinance.center_id == active_center.id)
     )
@@ -348,25 +355,63 @@ async def get_teacher_dashboard(
         f.student_id: f for f in fin_res.scalars().all()
     }
 
+    # Haqiqiy joriy oylik tushum (PaymentTransaction jadvalidan SQL GROUP BY orqali)
+    month_start = _month_start_utc()
+    tx_rows = (
+        await db.execute(
+            select(
+                PaymentTransaction.student_id,
+                func.coalesce(func.sum(PaymentTransaction.amount), 0),
+            )
+            .where(
+                PaymentTransaction.center_id == active_center.id,
+                PaymentTransaction.tx_type == "pay",
+                PaymentTransaction.created_at >= month_start,
+            )
+            .group_by(PaymentTransaction.student_id)
+        )
+    ).all()
+    monthly_paid_map: Dict[int, int] = {int(sid): int(amt) for sid, amt in tx_rows}
+
+    has_any_tx = (
+        await db.execute(
+            select(func.count(PaymentTransaction.id)).where(
+                PaymentTransaction.center_id == active_center.id,
+                PaymentTransaction.tx_type == "pay",
+            )
+        )
+    ).scalar() or 0
+
+    # Bugungi davomat (1 ta so'rov)
     att_res = await db.execute(
-        select(AttendanceRecord).where(
+        select(AttendanceRecord.student_id, AttendanceRecord.status).where(
             AttendanceRecord.center_id == active_center.id,
             AttendanceRecord.att_date == target_date,
         )
     )
-    att_today_map: Dict[int, str] = {
-        a.student_id: a.status for a in att_res.scalars().all()
-    }
+    att_today_map: Dict[int, str] = {int(sid): st for sid, st in att_res.all()}
 
-    all_att_res = await db.execute(
-        select(AttendanceRecord).where(AttendanceRecord.center_id == active_center.id)
-    )
-    att_stats: Dict[int, Dict[str, int]] = {}
-    for rec in all_att_res.scalars().all():
-        st_stat = att_stats.setdefault(rec.student_id, {"total": 0, "present": 0})
-        st_stat["total"] += 1
-        if rec.status in ("present", "late"):
-            st_stat["present"] += 1
+    # Umumiy davomat foizi — BARCHA qatorlarni tortmasdan SQL GROUP BY orqali hisoblash!
+    att_agg_rows = (
+        await db.execute(
+            select(
+                AttendanceRecord.student_id,
+                func.count(AttendanceRecord.id).label("total"),
+                func.sum(
+                    case(
+                        (AttendanceRecord.status.in_(["present", "late"]), 1),
+                        else_=0,
+                    )
+                ).label("present"),
+            )
+            .where(AttendanceRecord.center_id == active_center.id)
+            .group_by(AttendanceRecord.student_id)
+        )
+    ).all()
+    att_stats: Dict[int, Tuple[int, int]] = {
+        int(sid): (int(total), int(present or 0))
+        for sid, total, present in att_agg_rows
+    }
 
     subs_by_exam: Dict[int, Dict[int, Any]] = {}
     for s in submissions:
@@ -396,7 +441,10 @@ async def get_teacher_dashboard(
         m_fee = fin.monthly_fee if fin else settings.DEFAULT_MONTHLY_FEE
         debt = fin.debt_amount if fin else 0
         last_paid = fin.last_payment_amount if fin else 0
-        collected = max(0, m_fee - debt) if debt < m_fee else last_paid
+
+        # Haqiqiy to'langan mablag': yangi tranzaksiyalar bor bo'lsa faqat ulardan,
+        # aks holda eski yozuvlardagi last_payment_amount dan (soxta m_fee - debt olib tashlandi!)
+        collected = monthly_paid_map.get(st.id, 0) if has_any_tx > 0 else last_paid
 
         total_expected_income += m_fee
         total_collected_income += collected
@@ -404,12 +452,8 @@ async def get_teacher_dashboard(
             total_debt += debt
             debtors_count += 1
 
-        st_att = att_stats.get(st.id, {"total": 0, "present": 0})
-        att_rate = (
-            round((st_att["present"] / st_att["total"]) * 100)
-            if st_att["total"] > 0
-            else 100
-        )
+        att_total, att_present = att_stats.get(st.id, (0, 0))
+        att_rate = round((att_present / att_total) * 100) if att_total > 0 else 100
 
         students_payload.append(
             {
@@ -420,6 +464,7 @@ async def get_teacher_dashboard(
                 "parent_linked": bool(st.parent_telegram_id),
                 "monthly_fee": m_fee,
                 "debt_amount": debt,
+                "collected_this_month": collected,
                 "last_payment_amount": last_paid,
                 "last_payment_date": fin.last_payment_date if fin else None,
                 "attendance_today": att_today_map.get(st.id, "present"),
@@ -451,25 +496,32 @@ async def get_teacher_dashboard(
             for t in st_res.scalars().all()
         ]
 
+    center_info: Dict[str, Any] = {
+        "id": active_center.id,
+        "name": active_center.name,
+        "plan_type": (active_center.plan_type or "PRO").upper(),
+        "is_enterprise": is_enterprise,
+        "max_students_limit": max_students_limit,
+        "default_monthly_fee": settings.DEFAULT_MONTHLY_FEE,
+        "bot_username": settings.BOT_USERNAME,
+        "subscription_until": (
+            active_center.subscription_until.strftime("%d.%m.%Y")
+            if active_center.subscription_until
+            else "Cheksiz"
+        ),
+        "is_sub_teacher": sub_teacher is not None,
+        "sub_teacher_name": sub_teacher.full_name if sub_teacher else None,
+        "sub_teacher_subject": sub_teacher.subject if sub_teacher else None,
+        "salary_percent": salary_percent,
+    }
+    # Direktor sozlamalar bo'limi uchun qo'shimcha profil ma'lumotlari (fan ustoziga yopiq)
+    if not sub_teacher:
+        center_info["login"] = active_center.login
+        center_info["phone"] = active_center.phone or ""
+        center_info["owner_telegram_id"] = active_center.owner_telegram_id
+
     return {
-        "center": {
-            "id": active_center.id,
-            "name": active_center.name,
-            "plan_type": (active_center.plan_type or "PRO").upper(),
-            "is_enterprise": is_enterprise,
-            "max_students_limit": max_students_limit,
-            "default_monthly_fee": settings.DEFAULT_MONTHLY_FEE,
-            "bot_username": settings.BOT_USERNAME,
-            "subscription_until": (
-                active_center.subscription_until.strftime("%d.%m.%Y")
-                if active_center.subscription_until
-                else "Cheksiz"
-            ),
-            "is_sub_teacher": sub_teacher is not None,
-            "sub_teacher_name": sub_teacher.full_name if sub_teacher else None,
-            "sub_teacher_subject": sub_teacher.subject if sub_teacher else None,
-            "salary_percent": salary_percent,
-        },
+        "center": center_info,
         "finance_summary": {
             "total_debt": total_debt,
             "debtors_count": debtors_count,
@@ -502,6 +554,7 @@ async def get_teacher_dashboard(
 
 @router.post("/sub-teachers")
 async def add_sub_teacher(
+    request: Request,
     full_name: str = Body(...),
     subject: str = Body(...),
     teacher_telegram_id: int = Body(...),
@@ -509,6 +562,11 @@ async def add_sub_teacher(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
+    _, sub_teacher = await _resolve_center_and_sub_teacher(request, db, center)
+    if sub_teacher:
+        raise HTTPException(
+            status_code=403, detail="Faqat o'quv markaz direktori ustoz qo'sha oladi!"
+        )
     if (center.plan_type or "").lower() != "enterprise":
         raise HTTPException(
             status_code=403,
@@ -535,29 +593,37 @@ async def add_sub_teacher(
     )
 
     if existing:
-        existing.full_name = full_name.strip()
-        existing.subject = subject.strip()
+        existing.full_name = full_name.strip()[:128]
+        existing.subject = subject.strip()[:64]
         existing.salary_percent = max(0, min(100, int(salary_percent)))
     else:
-        sub_t = SubTeacher(
-            center_id=center.id,
-            teacher_telegram_id=clean_tg_id,
-            full_name=full_name.strip(),
-            subject=subject.strip(),
-            salary_percent=max(0, min(100, int(salary_percent))),
+        db.add(
+            SubTeacher(
+                center_id=center.id,
+                teacher_telegram_id=clean_tg_id,
+                full_name=full_name.strip()[:128],
+                subject=subject.strip()[:64],
+                salary_percent=max(0, min(100, int(salary_percent))),
+            )
         )
-        db.add(sub_t)
 
     await db.commit()
-    return {"status": "ok", "message": f"{full_name} muvaffaqiyatli saqlandi!"}
+    return {"status": "ok", "message": f"{full_name.strip()} muvaffaqiyatli saqlandi!"}
 
 
 @router.delete("/sub-teachers/{sub_id}")
 async def delete_sub_teacher(
+    request: Request,
     sub_id: int,
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
+    _, sub_teacher = await _resolve_center_and_sub_teacher(request, db, center)
+    if sub_teacher:
+        raise HTTPException(
+            status_code=403,
+            detail="Faqat o'quv markaz direktori ustozni o'chira oladi!",
+        )
     res = await db.execute(
         select(SubTeacher).where(
             SubTeacher.id == sub_id, SubTeacher.center_id == center.id
@@ -571,7 +637,7 @@ async def delete_sub_teacher(
     return {"status": "ok"}
 
 
-# ==================== ATTENDANCE ROUTES ====================
+# ==================== ATTENDANCE ROUTES (N+1 YO'QOTILDI) ====================
 
 
 @router.post("/attendance/mark")
@@ -599,16 +665,20 @@ async def mark_student_attendance(
     if not stud or not _belongs_to_sub_teacher(stud.group_name, sub_teacher):
         raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
 
-    clean_date = att_date.strip()
+    clean_date = att_date.strip()[:16]
     existing = (
-        await db.execute(
-            select(AttendanceRecord).where(
-                AttendanceRecord.center_id == active_center.id,
-                AttendanceRecord.student_id == student_id,
-                AttendanceRecord.att_date == clean_date,
+        (
+            await db.execute(
+                select(AttendanceRecord).where(
+                    AttendanceRecord.center_id == active_center.id,
+                    AttendanceRecord.student_id == student_id,
+                    AttendanceRecord.att_date == clean_date,
+                )
             )
         )
-    ).scalar_one_or_none()
+        .scalars()
+        .first()
+    )
 
     if existing:
         existing.status = status
@@ -634,6 +704,9 @@ async def mark_all_attendance(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
+    if status not in ("present", "absent", "late"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri holat")
+
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
@@ -645,19 +718,26 @@ async def mark_all_attendance(
         st for st in all_students if _belongs_to_sub_teacher(st.group_name, sub_teacher)
     ]
 
-    clean_date = att_date.strip()
-    for st in students:
-        existing = (
+    clean_date = att_date.strip()[:16]
+    # 1 ta batch SELECT (N+1 o'rniga)
+    existing_recs = (
+        (
             await db.execute(
                 select(AttendanceRecord).where(
                     AttendanceRecord.center_id == active_center.id,
-                    AttendanceRecord.student_id == st.id,
                     AttendanceRecord.att_date == clean_date,
                 )
             )
-        ).scalar_one_or_none()
-        if existing:
-            existing.status = status
+        )
+        .scalars()
+        .all()
+    )
+    existing_map = {rec.student_id: rec for rec in existing_recs}
+
+    for st in students:
+        rec = existing_map.get(st.id)
+        if rec:
+            rec.status = status
         else:
             db.add(
                 AttendanceRecord(
@@ -684,59 +764,56 @@ async def notify_absent_parents(
     if not bot_module.bot_instance:
         return {"status": "warning", "message": "Bot token ulanmagan (Lokal rejim)"}
 
-    clean_date = att_date.strip()
-    recs = (
-        (
-            await db.execute(
-                select(AttendanceRecord).where(
-                    AttendanceRecord.center_id == active_center.id,
-                    AttendanceRecord.att_date == clean_date,
-                    AttendanceRecord.status.in_(["absent", "late"]),
-                )
+    clean_date = att_date.strip()[:16]
+    # 1 ta JOIN so'rov (N+1 o'rniga)
+    rows = (
+        await db.execute(
+            select(AttendanceRecord, Student)
+            .join(Student, Student.id == AttendanceRecord.student_id)
+            .where(
+                AttendanceRecord.center_id == active_center.id,
+                AttendanceRecord.att_date == clean_date,
+                AttendanceRecord.status.in_(["absent", "late"]),
+                Student.parent_telegram_id.is_not(None),
             )
         )
-        .scalars()
-        .all()
-    )
+    ).all()
 
-    if not recs:
-        return {"status": "ok", "message": "Bugun dars qoldirganlar yo'q!"}
+    if not rows:
+        return {
+            "status": "ok",
+            "message": "Bugun dars qoldirgan (ota-onasi ulangan) o'quvchilar yo'q!",
+        }
 
     sent_count = 0
-    for r in recs:
-        student = (
-            await db.execute(select(Student).where(Student.id == r.student_id))
-        ).scalar_one_or_none()
-        if (
-            student
-            and _belongs_to_sub_teacher(student.group_name, sub_teacher)
-            and student.parent_telegram_id
-        ):
-            status_label = (
-                "❌ <b>Darsga kelmadi (Sababsiz)</b>"
-                if r.status == "absent"
-                else "⏳ <b>Sababli / Kechikdi</b>"
+    for rec, student in rows:
+        if not _belongs_to_sub_teacher(student.group_name, sub_teacher):
+            continue
+        status_label = (
+            "❌ <b>Darsga kelmadi (Sababsiz)</b>"
+            if rec.status == "absent"
+            else "⏳ <b>Sababli / Kechikdi</b>"
+        )
+        msg = (
+            f"🔔 <b>DAVOMAT XABARNOMASI</b>\n\n"
+            f"👨‍🎓 Farzandingiz: <b>{student.full_name}</b>\n"
+            f"👥 Guruh: <b>{student.group_name}</b>\n"
+            f"🏫 Markaz: <b>{active_center.name}</b>\n"
+            f"📅 Sana: <b>{clean_date}</b>\n"
+            f"📌 Holat: {status_label}"
+        )
+        try:
+            await bot_module.bot_instance.send_message(
+                chat_id=student.parent_telegram_id, text=msg
             )
-            msg = (
-                f"🔔 <b>DAVOMAT XABARNOMASI</b>\n\n"
-                f"👨‍🎓 Farzandingiz: <b>{student.full_name}</b>\n"
-                f"👥 Guruh: <b>{student.group_name}</b>\n"
-                f"🏫 Markaz: <b>{active_center.name}</b>\n"
-                f"📅 Sana: <b>{clean_date}</b>\n"
-                f"📌 Holat: {status_label}"
-            )
-            try:
-                await bot_module.bot_instance.send_message(
-                    chat_id=student.parent_telegram_id, text=msg
-                )
-                sent_count += 1
-            except Exception:
-                pass
+            sent_count += 1
+        except Exception:
+            pass
 
     return {"status": "ok", "message": f"{sent_count} nafar ota-onaga xabar yuborildi!"}
 
 
-# ==================== FINANCE & DEBT ROUTES ====================
+# ==================== FINANCE & DEBT ROUTES (HAQIQIY KASSA) ====================
 
 
 @router.post("/students/{student_id}/payment")
@@ -749,6 +826,9 @@ async def record_student_payment(
     center: Center = Depends(require_active_center),
     db: AsyncSession = Depends(get_db),
 ):
+    if action not in ("pay", "add_debt", "set_debt"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri moliya amali")
+
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
@@ -773,28 +853,63 @@ async def record_student_payment(
         fin.debt_amount = max(0, fin.debt_amount - clean_amount)
         fin.last_payment_amount = clean_amount
         fin.last_payment_date = today_str
-
-        if student.parent_telegram_id and bot_module.bot_instance and clean_amount > 0:
-            receipt_msg = (
-                f"✅ <b>TO'LOV KVITANSIYASI</b>\n\n"
-                f"👨‍🎓 O'quvchi: <b>{student.full_name}</b>\n"
-                f"🏫 Markaz: <b>{active_center.name}</b>\n"
-                f"💵 To'landi: <b>{clean_amount:,} so'm</b>\n"
-                f"📅 Sana: <b>{today_str}</b>\n"
-                f"📊 Qolgan qarz: <b>{fin.debt_amount:,} so'm</b>"
-            )
-            try:
-                await bot_module.bot_instance.send_message(
-                    chat_id=student.parent_telegram_id, text=receipt_msg
+        if clean_amount > 0:
+            db.add(
+                PaymentTransaction(
+                    center_id=active_center.id,
+                    student_id=student.id,
+                    amount=clean_amount,
+                    tx_type="pay",
+                    note=f"To'lov qabul qilindi ({today_str})",
                 )
-            except Exception:
-                pass
+            )
     elif action == "add_debt":
         fin.debt_amount += clean_amount
+        if clean_amount > 0:
+            db.add(
+                PaymentTransaction(
+                    center_id=active_center.id,
+                    student_id=student.id,
+                    amount=clean_amount,
+                    tx_type="add_debt",
+                    note="Qo'shimcha qarz yozildi",
+                )
+            )
     elif action == "set_debt":
         fin.debt_amount = clean_amount
+        db.add(
+            PaymentTransaction(
+                center_id=active_center.id,
+                student_id=student.id,
+                amount=clean_amount,
+                tx_type="set_debt",
+                note="Qarz qo'lda o'rnatildi",
+            )
+        )
 
     await db.commit()
+
+    if (
+        action == "pay"
+        and student.parent_telegram_id
+        and bot_module.bot_instance
+        and clean_amount > 0
+    ):
+        receipt_msg = (
+            f"✅ <b>TO'LOV KVITANSIYASI</b>\n\n"
+            f"👨‍🎓 O'quvchi: <b>{student.full_name}</b>\n"
+            f"🏫 Markaz: <b>{active_center.name}</b>\n"
+            f"💵 To'landi: <b>{clean_amount:,} so'm</b>\n"
+            f"📅 Sana: <b>{today_str}</b>\n"
+            f"📊 Qolgan qarz: <b>{fin.debt_amount:,} so'm</b>"
+        )
+        try:
+            await bot_module.bot_instance.send_message(
+                chat_id=student.parent_telegram_id, text=receipt_msg
+            )
+        except Exception:
+            pass
+
     return {
         "status": "ok",
         "student_id": student.id,
@@ -823,10 +938,44 @@ async def charge_monthly_fee_to_group(
         st for st in all_students if _belongs_to_sub_teacher(st.group_name, sub_teacher)
     ]
 
+    # 1 ta batch SELECT (N+1 o'rniga)
+    fin_rows = (
+        (
+            await db.execute(
+                select(StudentFinance).where(
+                    StudentFinance.center_id == active_center.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    fin_map = {f.student_id: f for f in fin_rows}
+
     charged = 0
     for st in students:
-        fin = await _get_or_create_finance(st.id, active_center.id, db)
-        fin.debt_amount += fin.monthly_fee
+        fin = fin_map.get(st.id)
+        if not fin:
+            fin = StudentFinance(
+                center_id=active_center.id,
+                student_id=st.id,
+                monthly_fee=settings.DEFAULT_MONTHLY_FEE,
+                debt_amount=settings.DEFAULT_MONTHLY_FEE,
+                last_payment_amount=0,
+            )
+            db.add(fin)
+        else:
+            fin.debt_amount += fin.monthly_fee
+
+        db.add(
+            PaymentTransaction(
+                center_id=active_center.id,
+                student_id=st.id,
+                amount=fin.monthly_fee,
+                tx_type="charge_monthly",
+                note=f"Oylik to'lov hisoblandi ({st.group_name})",
+            )
+        )
         charged += 1
 
     await db.commit()
@@ -849,45 +998,42 @@ async def notify_debtors_parents(
     if not bot_module.bot_instance:
         return {"status": "warning", "message": "Bot token ulanmagan"}
 
-    fins = (
-        (
-            await db.execute(
-                select(StudentFinance).where(
-                    StudentFinance.center_id == active_center.id,
-                    StudentFinance.debt_amount > 0,
-                )
+    # 1 ta JOIN so'rov (N+1 o'rniga)
+    rows = (
+        await db.execute(
+            select(StudentFinance, Student)
+            .join(Student, Student.id == StudentFinance.student_id)
+            .where(
+                StudentFinance.center_id == active_center.id,
+                StudentFinance.debt_amount > 0,
+                Student.parent_telegram_id.is_not(None),
             )
         )
-        .scalars()
-        .all()
-    )
+    ).all()
 
-    if not fins:
-        return {"status": "ok", "message": "Qarzdor o'quvchilar yo'q!"}
+    if not rows:
+        return {
+            "status": "ok",
+            "message": "Ota-onasi ulangan qarzdor o'quvchilar yo'q!",
+        }
 
     sent_count = 0
-    for f in fins:
-        student = (
-            await db.execute(select(Student).where(Student.id == f.student_id))
-        ).scalar_one_or_none()
-        if (
-            student
-            and _belongs_to_sub_teacher(student.group_name, sub_teacher)
-            and student.parent_telegram_id
-        ):
-            msg = (
-                f"💳 <b>TO'LOV ESLATMASI</b>\n\n"
-                f"Farzandingiz <b>{student.full_name}</b> ({student.group_name}) uchun "
-                f"<b>{active_center.name}</b> markazida qarzdorlik mavjud:\n\n"
-                f"🔴 Qarz: <b>{f.debt_amount:,} so'm</b>"
+    for fin, student in rows:
+        if not _belongs_to_sub_teacher(student.group_name, sub_teacher):
+            continue
+        msg = (
+            f"💳 <b>TO'LOV ESLATMASI</b>\n\n"
+            f"Farzandingiz <b>{student.full_name}</b> ({student.group_name}) uchun "
+            f"<b>{active_center.name}</b> markazida qarzdorlik mavjud:\n\n"
+            f"🔴 Qarz: <b>{fin.debt_amount:,} so'm</b>"
+        )
+        try:
+            await bot_module.bot_instance.send_message(
+                chat_id=student.parent_telegram_id, text=msg
             )
-            try:
-                await bot_module.bot_instance.send_message(
-                    chat_id=student.parent_telegram_id, text=msg
-                )
-                sent_count += 1
-            except Exception:
-                pass
+            sent_count += 1
+        except Exception:
+            pass
 
     return {
         "status": "ok",
@@ -911,10 +1057,11 @@ async def add_student(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    count_res = await db.execute(
-        select(func.count(Student.id)).where(Student.center_id == active_center.id)
-    )
-    current_count = count_res.scalar() or 0
+    current_count = (
+        await db.execute(
+            select(func.count(Student.id)).where(Student.center_id == active_center.id)
+        )
+    ).scalar() or 0
     limit = settings.get_student_limit(active_center.plan_type)
     if current_count >= limit:
         raise HTTPException(
@@ -927,7 +1074,7 @@ async def add_student(
 
     while True:
         pin = generate_student_pin()
-        exists = await db.execute(select(Student).where(Student.unique_pin == pin))
+        exists = await db.execute(select(Student.id).where(Student.unique_pin == pin))
         if not exists.scalar_one_or_none():
             break
 
@@ -935,12 +1082,11 @@ async def add_student(
     student = Student(
         center_id=active_center.id,
         unique_pin=pin,
-        full_name=full_name.strip(),
-        group_name=final_group,
+        full_name=full_name.strip()[:150],
+        group_name=final_group[:80],
     )
     db.add(student)
-    await db.commit()
-    await db.refresh(student)
+    await db.flush()
 
     fin = StudentFinance(
         center_id=active_center.id,
@@ -951,6 +1097,8 @@ async def add_student(
     )
     db.add(fin)
     await db.commit()
+    await db.refresh(student)
+
     return {
         "status": "ok",
         "student": {
@@ -977,14 +1125,15 @@ async def bulk_import_students(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    raw_lines = [line.strip() for line in names_text.splitlines() if line.strip()]
+    raw_lines = [line.strip() for line in names_text.splitlines() if line.strip()][:500]
     if not raw_lines:
         raise HTTPException(status_code=400, detail="Ro'yxat bo'sh")
 
-    count_res = await db.execute(
-        select(func.count(Student.id)).where(Student.center_id == active_center.id)
-    )
-    current_count = count_res.scalar() or 0
+    current_count = (
+        await db.execute(
+            select(func.count(Student.id)).where(Student.center_id == active_center.id)
+        )
+    ).scalar() or 0
     limit = settings.get_student_limit(active_center.plan_type)
 
     if current_count >= limit:
@@ -993,21 +1142,23 @@ async def bulk_import_students(
             detail=f"O'quvchilar limiti ({limit} ta) to'lgan! Iltimos, PRO yoki MAX tarifga o'ting.",
         )
 
+    existing_pins = set((await db.execute(select(Student.unique_pin))).scalars().all())
+
     added_count = 0
-    clean_group = _normalize_sub_group(group_name, sub_teacher)
+    clean_group = _normalize_sub_group(group_name, sub_teacher)[:80]
     clean_fee = max(0, int(monthly_fee))
 
     for line in raw_lines:
         if current_count + added_count >= limit:
             break
-        clean_name = line.lstrip("0123456789.-) ").strip()
+        clean_name = line.lstrip("0123456789.-) ").strip()[:150]
         if not clean_name:
             continue
 
         while True:
             pin = generate_student_pin()
-            exists = await db.execute(select(Student).where(Student.unique_pin == pin))
-            if not exists.scalar_one_or_none():
+            if pin not in existing_pins:
+                existing_pins.add(pin)
                 break
 
         student = Student(
@@ -1049,20 +1200,21 @@ async def update_student(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    res = await db.execute(
-        select(Student).where(
-            Student.id == student_id, Student.center_id == active_center.id
+    student = (
+        await db.execute(
+            select(Student).where(
+                Student.id == student_id, Student.center_id == active_center.id
+            )
         )
-    )
-    student = res.scalar_one_or_none()
+    ).scalar_one_or_none()
     if not student or not _belongs_to_sub_teacher(student.group_name, sub_teacher):
         raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
 
     if not full_name.strip():
         raise HTTPException(status_code=400, detail="F.I.Sh bo'sh bo'lishi mumkin emas")
 
-    student.full_name = full_name.strip()
-    student.group_name = _normalize_sub_group(group_name, sub_teacher)
+    student.full_name = full_name.strip()[:150]
+    student.group_name = _normalize_sub_group(group_name, sub_teacher)[:80]
     if unlink_parent:
         student.parent_telegram_id = None
 
@@ -1092,16 +1244,20 @@ async def delete_student(
             detail="Demo rejimda namuna o'quvchilarni o'chirish cheklangan!",
         )
 
-    res = await db.execute(
-        select(Student).where(
-            Student.id == student_id, Student.center_id == active_center.id
+    student = (
+        await db.execute(
+            select(Student).where(
+                Student.id == student_id, Student.center_id == active_center.id
+            )
         )
-    )
-    student = res.scalar_one_or_none()
+    ).scalar_one_or_none()
     if not student or not _belongs_to_sub_teacher(student.group_name, sub_teacher):
         raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
 
     await db.execute(delete(Submission).where(Submission.student_id == student.id))
+    await db.execute(
+        delete(PaymentTransaction).where(PaymentTransaction.student_id == student.id)
+    )
     await db.execute(
         delete(StudentFinance).where(StudentFinance.student_id == student.id)
     )
@@ -1136,16 +1292,18 @@ async def bulk_delete_students(
             Student.id.in_(student_ids), Student.center_id == active_center.id
         )
     )
-    valid_students = [
-        st
+    valid_ids = [
+        st.id
         for st in res.scalars().all()
         if _belongs_to_sub_teacher(st.group_name, sub_teacher)
     ]
-    valid_ids = [st.id for st in valid_students]
     if not valid_ids:
         raise HTTPException(status_code=404, detail="Topilmadi")
 
     await db.execute(delete(Submission).where(Submission.student_id.in_(valid_ids)))
+    await db.execute(
+        delete(PaymentTransaction).where(PaymentTransaction.student_id.in_(valid_ids))
+    )
     await db.execute(
         delete(StudentFinance).where(StudentFinance.student_id.in_(valid_ids))
     )
@@ -1168,7 +1326,7 @@ async def bulk_move_students_group(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    clean_group = _normalize_sub_group(target_group, sub_teacher)
+    clean_group = _normalize_sub_group(target_group, sub_teacher)[:80]
     if not student_ids or not clean_group:
         raise HTTPException(status_code=400, detail="Ma'lumotlar to'liq emas")
 
@@ -1201,24 +1359,33 @@ async def create_exam(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    total_q = int(payload.get("total_questions", 10))
-    raw_keys = payload.get("answer_key", {})
+    total_q = max(1, min(150, int(payload.get("total_questions", 10))))
+    raw_keys = payload.get("answer_key", {}) or {}
     clean_keys = {}
     for i in range(1, total_q + 1):
         k = str(i)
         item = raw_keys.get(k, {})
-        clean_keys[k] = {
-            "ans": (item.get("ans") or "A").strip().upper(),
-            "topic": (item.get("topic") or "Umumiy").strip(),
-        }
+        if isinstance(item, str):
+            clean_keys[k] = {"ans": item.strip().upper() or "A", "topic": "Umumiy"}
+        else:
+            clean_keys[k] = {
+                "ans": (item.get("ans") or "A").strip().upper(),
+                "topic": (item.get("topic") or "Umumiy").strip()[:80],
+            }
 
-    final_subject = _normalize_sub_exam_subject(payload.get("subject"), sub_teacher)
+    final_subject = _normalize_sub_exam_subject(payload.get("subject"), sub_teacher)[
+        :100
+    ]
+    scoring = str(payload.get("scoring_type", "dtm")).strip().lower()
+    if scoring not in ("standard", "dtm", "rash"):
+        scoring = "dtm"
+
     exam = Exam(
         center_id=active_center.id,
-        title=(payload.get("title") or "Blok test").strip() or "Blok test",
+        title=((payload.get("title") or "Blok test").strip() or "Blok test")[:200],
         subject=final_subject,
         total_questions=total_q,
-        scoring_type=payload.get("scoring_type", "dtm"),
+        scoring_type=scoring,
         answer_key=clean_keys,
     )
     db.add(exam)
@@ -1238,29 +1405,37 @@ async def update_exam(
     active_center, sub_teacher = await _resolve_center_and_sub_teacher(
         request, db, center
     )
-    res = await db.execute(
-        select(Exam).where(Exam.id == exam_id, Exam.center_id == active_center.id)
-    )
-    exam = res.scalar_one_or_none()
+    exam = (
+        await db.execute(
+            select(Exam).where(Exam.id == exam_id, Exam.center_id == active_center.id)
+        )
+    ).scalar_one_or_none()
     if not exam or not _belongs_to_sub_teacher(exam.subject, sub_teacher):
         raise HTTPException(status_code=404, detail="Test topilmadi")
 
-    total_q = int(payload.get("total_questions", exam.total_questions))
-    raw_keys = payload.get("answer_key", exam.answer_key)
+    total_q = max(
+        1, min(150, int(payload.get("total_questions", exam.total_questions)))
+    )
+    raw_keys = payload.get("answer_key", exam.answer_key) or {}
     clean_keys = {}
     for i in range(1, total_q + 1):
         k = str(i)
         item = raw_keys.get(k, {})
-        clean_keys[k] = {
-            "ans": (item.get("ans") or "A").strip().upper(),
-            "topic": (item.get("topic") or "Umumiy").strip(),
-        }
+        if isinstance(item, str):
+            clean_keys[k] = {"ans": item.strip().upper() or "A", "topic": "Umumiy"}
+        else:
+            clean_keys[k] = {
+                "ans": (item.get("ans") or "A").strip().upper(),
+                "topic": (item.get("topic") or "Umumiy").strip()[:80],
+            }
 
-    exam.title = (payload.get("title") or exam.title).strip()
+    exam.title = ((payload.get("title") or exam.title).strip())[:200]
     exam.subject = _normalize_sub_exam_subject(
         payload.get("subject") or exam.subject, sub_teacher
-    )
-    exam.scoring_type = payload.get("scoring_type") or exam.scoring_type
+    )[:100]
+    scoring = str(payload.get("scoring_type") or exam.scoring_type).strip().lower()
+    if scoring in ("standard", "dtm", "rash"):
+        exam.scoring_type = scoring
     exam.total_questions = total_q
     exam.answer_key = clean_keys
 
@@ -1283,10 +1458,11 @@ async def delete_exam(
     if active_center.login == "demo" and request.headers.get("X-Demo-Mode") == "true":
         raise HTTPException(status_code=403, detail="Demo testni o'chirish cheklangan!")
 
-    res = await db.execute(
-        select(Exam).where(Exam.id == exam_id, Exam.center_id == active_center.id)
-    )
-    exam = res.scalar_one_or_none()
+    exam = (
+        await db.execute(
+            select(Exam).where(Exam.id == exam_id, Exam.center_id == active_center.id)
+        )
+    ).scalar_one_or_none()
     if not exam or not _belongs_to_sub_teacher(exam.subject, sub_teacher):
         raise HTTPException(status_code=404, detail="Test topilmadi")
 
@@ -1314,6 +1490,17 @@ async def delete_single_submission(
     ).scalar_one_or_none()
     if not exam or not _belongs_to_sub_teacher(exam.subject, sub_teacher):
         raise HTTPException(status_code=404, detail="Imtihon topilmadi")
+
+    if sub_teacher:
+        student = (
+            await db.execute(
+                select(Student).where(
+                    Student.id == student_id, Student.center_id == active_center.id
+                )
+            )
+        ).scalar_one_or_none()
+        if not student or not _belongs_to_sub_teacher(student.group_name, sub_teacher):
+            raise HTTPException(status_code=403, detail="Ruxsat yo'q")
 
     await db.execute(
         delete(Submission).where(
@@ -1367,12 +1554,13 @@ async def submit_speedpad_check(
         total_questions=exam.total_questions,
     )
 
-    sub_res = await db.execute(
-        select(Submission).where(
-            Submission.exam_id == exam.id, Submission.student_id == student.id
+    submission = (
+        await db.execute(
+            select(Submission).where(
+                Submission.exam_id == exam.id, Submission.student_id == student.id
+            )
         )
-    )
-    submission = sub_res.scalar_one_or_none()
+    ).scalar_one_or_none()
 
     if submission:
         submission.student_answers = student_answers
@@ -1399,10 +1587,11 @@ async def submit_speedpad_check(
     await db.refresh(submission)
 
     if exam.scoring_type == "rash":
-        all_subs_res = await db.execute(
-            select(Submission).where(Submission.exam_id == exam.id)
+        all_subs = (
+            (await db.execute(select(Submission).where(Submission.exam_id == exam.id)))
+            .scalars()
+            .all()
         )
-        all_subs = all_subs_res.scalars().all()
         rash_input = [
             {"submission_id": s.id, "answers": s.student_answers} for s in all_subs
         ]
@@ -1438,8 +1627,6 @@ async def download_student_xray_pdf(
     request: Request,
     exam_id: int,
     student_id: int,
-    tg_id: Optional[int] = Query(None),
-    tg_sig: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     exam = (
@@ -1454,7 +1641,13 @@ async def download_student_xray_pdf(
     center = (
         await db.execute(select(Center).where(Center.id == exam.center_id))
     ).scalar_one_or_none()
-    await _verify_pdf_access(request, center, tg_id, tg_sig, db)
+    await _verify_pdf_access(
+        request,
+        center,
+        db,
+        exam_subject=exam.subject,
+        student_group=student.group_name,
+    )
 
     sub = (
         await db.execute(
@@ -1469,7 +1662,7 @@ async def download_student_xray_pdf(
     all_subs = (
         (
             await db.execute(
-                select(Submission)
+                select(Submission.student_id)
                 .where(Submission.exam_id == exam_id)
                 .order_by(Submission.score.desc())
             )
@@ -1477,11 +1670,9 @@ async def download_student_xray_pdf(
         .scalars()
         .all()
     )
-    rank = next(
-        (i for i, s in enumerate(all_subs, start=1) if s.student_id == student.id), 1
-    )
+    rank = next((i for i, sid in enumerate(all_subs, start=1) if sid == student.id), 1)
 
-    pdf_bytes = PDFGenerator.generate_student_xray_pdf(
+    pdf_bytes = await PDFGenerator.generate_student_xray_pdf_async(
         center_name=center.name if center else settings.PROJECT_NAME,
         exam_title=exam.title,
         subject=exam.subject,
@@ -1495,12 +1686,16 @@ async def download_student_xray_pdf(
         total_questions=exam.total_questions,
         percentage=sub.percentage,
         topic_analysis=sub.topic_analysis,
+        bot_username=settings.BOT_USERNAME,
     )
-    filename = f"Rentgen_{student.full_name.replace(' ', '_')}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        headers={
+            "Content-Disposition": build_content_disposition(
+                "Rentgen", student.full_name
+            )
+        },
     )
 
 
@@ -1508,8 +1703,6 @@ async def download_student_xray_pdf(
 async def download_group_ranking_pdf(
     request: Request,
     exam_id: int,
-    tg_id: Optional[int] = Query(None),
-    tg_sig: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     exam = (
@@ -1521,52 +1714,45 @@ async def download_group_ranking_pdf(
     center = (
         await db.execute(select(Center).where(Center.id == exam.center_id))
     ).scalar_one_or_none()
-    await _verify_pdf_access(request, center, tg_id, tg_sig, db)
+    sub_t = await _verify_pdf_access(request, center, db, exam_subject=exam.subject)
 
-    all_subs = (
-        (
-            await db.execute(
-                select(Submission)
-                .where(Submission.exam_id == exam_id)
-                .order_by(Submission.score.desc())
-            )
+    rows = (
+        await db.execute(
+            select(Submission, Student)
+            .join(Student, Student.id == Submission.student_id)
+            .where(Submission.exam_id == exam_id)
+            .order_by(Submission.score.desc())
         )
-        .scalars()
-        .all()
-    )
-    students_map = {
-        s.id: s
-        for s in (
-            await db.execute(select(Student).where(Student.center_id == exam.center_id))
+    ).all()
+
+    ranked_rows = []
+    for sub, st in rows:
+        if sub_t and not _belongs_to_sub_teacher(st.group_name, sub_t):
+            continue
+        ranked_rows.append(
+            {
+                "student_name": st.full_name,
+                "correct_count": sub.correct_count,
+                "wrong_count": sub.wrong_count,
+                "percentage": sub.percentage,
+                "score": sub.score,
+            }
         )
-        .scalars()
-        .all()
-    }
-    ranked_rows = [
-        {
-            "student_name": (
-                students_map[s.student_id].full_name
-                if s.student_id in students_map
-                else "O'quvchi"
-            ),
-            "correct_count": s.correct_count,
-            "wrong_count": s.wrong_count,
-            "percentage": s.percentage,
-            "score": s.score,
-        }
-        for s in all_subs
-    ]
-    pdf_bytes = PDFGenerator.generate_group_ranking_pdf(
+
+    pdf_bytes = await PDFGenerator.generate_group_ranking_pdf_async(
         center_name=center.name if center else settings.PROJECT_NAME,
         exam_title=exam.title,
         subject=exam.subject,
         scoring_type=exam.scoring_type,
         ranked_rows=ranked_rows,
+        bot_username=settings.BOT_USERNAME,
     )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="Reyting_{exam.id}.pdf"'},
+        headers={
+            "Content-Disposition": build_content_disposition("Reyting", f"{exam.id}")
+        },
     )
 
 
@@ -1582,6 +1768,7 @@ async def publish_results_to_telegram(
     )
     if not bot_module.bot_instance:
         return {"status": "warning", "message": "Bot token kiritilmagan"}
+
     exam = (
         await db.execute(
             select(Exam).where(Exam.id == exam_id, Exam.center_id == active_center.id)
@@ -1590,24 +1777,29 @@ async def publish_results_to_telegram(
     if not exam or not _belongs_to_sub_teacher(exam.subject, sub_teacher):
         raise HTTPException(status_code=404, detail="Imtihon topilmadi")
 
-    all_subs = (
-        (await db.execute(select(Submission).where(Submission.exam_id == exam_id)))
-        .scalars()
-        .all()
-    )
+    # 1 ta JOIN so'rov (N+1 o'rniga)
+    rows = (
+        await db.execute(
+            select(Submission, Student)
+            .join(Student, Student.id == Submission.student_id)
+            .where(
+                Submission.exam_id == exam_id,
+                Student.parent_telegram_id.is_not(None),
+            )
+        )
+    ).all()
+
     sent = 0
-    for s in all_subs:
-        st = (
-            await db.execute(select(Student).where(Student.id == s.student_id))
-        ).scalar_one_or_none()
-        if (
-            st
-            and _belongs_to_sub_teacher(st.group_name, sub_teacher)
-            and st.parent_telegram_id
-        ):
-            try:
-                await bot_module.send_latest_student_pdf(st.parent_telegram_id, st, db)
+    for _, st in rows:
+        if not _belongs_to_sub_teacher(st.group_name, sub_teacher):
+            continue
+        try:
+            ok = await bot_module.send_latest_student_pdf(
+                st.parent_telegram_id, st, db, exam_id=exam.id
+            )
+            if ok:
                 sent += 1
-            except Exception:
-                pass
+        except Exception:
+            pass
+
     return {"status": "ok", "message": f"{sent} ta ota-onaga yuborildi!"}

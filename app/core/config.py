@@ -1,13 +1,22 @@
+import logging
 from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_SECRET = "zehnpro_enterprise_secret_key_2026_change_in_prod"
 
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "ZehnPro"
     PROJECT_SLOGAN: str = "Intellektual Diagnostika va Bilim Rentgeni"
 
-    # Xavfsizlik va JWT
-    SECRET_KEY: str = "zehnpro_enterprise_secret_key_2026_change_in_prod"
+    # Muhit sozlamalari: "development" yoki "production"
+    ENVIRONMENT: str = "production"
+    DEBUG: bool = False
+
+    # Xavfsizlik va JWT (.env da albatta kuchli SECRET_KEY bering!)
+    SECRET_KEY: str = _DEFAULT_SECRET
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
 
@@ -20,7 +29,7 @@ class Settings(BaseSettings):
     PUBLIC_BASE_URL: str = "https://zehnpro.onrender.com"
     WEBAPP_URL: str = "https://zehnpro.onrender.com/webapp"
 
-    # Boshlang'ich SuperAdmin ma'lumotlari
+    # Boshlang'ich SuperAdmin ma'lumotlari (faqat 1-marta seed uchun)
     ADMIN_LOGIN: str = "admin"
     ADMIN_PASSWORD: str = "admin123"
     ADMIN_PHONE: str = "+998996676497"
@@ -42,6 +51,26 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def is_production(self) -> bool:
+        return (
+            self.ENVIRONMENT.lower() == "production"
+            or "postgresql" in self.DATABASE_URL.lower()
+        )
+
+    def validate_security(self) -> None:
+        """Production muhitida xavfli standart kalitlar qolib ketganini ogohlantiradi."""
+        if self.is_production and self.SECRET_KEY == _DEFAULT_SECRET:
+            logger.critical(
+                "XAVFSIZLIK OGOHLANTIRISHI: .env faylida SECRET_KEY standart qiymatda qolgan! "
+                "Render Environment Variables da kamida 32 belgili tasodifiy SECRET_KEY o'rnating."
+            )
+        if self.is_production and self.ADMIN_PASSWORD == "admin123":
+            logger.warning(
+                "XAVFSIZLIK OGOHLANTIRISHI: ADMIN_PASSWORD standart qiymatda! "
+                "SuperAdmin panelidan kuchli parolga almashtiring."
+            )
 
     def get_student_limit(self, plan_type: Optional[str]) -> int:
         plan = (plan_type or "pro").lower()
