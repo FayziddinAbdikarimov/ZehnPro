@@ -118,6 +118,7 @@ async def lifespan(app: FastAPI):
     await seed_initial_data()
 
     bot_task = None
+    funnel_task = None
     if os.getenv("TESTING") != "1" and bot_module.is_valid_bot_token(
         settings.BOT_TOKEN
     ):
@@ -137,15 +138,17 @@ async def lifespan(app: FastAPI):
                 handle_signals=False,
             )
         )
+        funnel_task = asyncio.create_task(bot_module.run_funnel_followup_loop())
 
     yield
 
-    if bot_task:
-        bot_task.cancel()
-        try:
-            await bot_task
-        except asyncio.CancelledError:
-            pass
+    for task in (funnel_task, bot_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     if bot_module.bot_instance:
         await bot_module.bot_instance.session.close()
     await engine.dispose()

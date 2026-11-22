@@ -2,6 +2,8 @@ from app.models.base import Base
 from app.models.center import Center
 from app.models.crm import (
     AttendanceRecord,
+    BotLead,
+    BotSetting,
     PaymentTransaction,
     StudentFinance,
     SubTeacher,
@@ -20,4 +22,6 @@ __all__ = [
     "PaymentTransaction",
     "AttendanceRecord",
     "SubTeacher",
+    "BotLead",
+    "BotSetting",
 ]
